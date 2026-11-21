@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Continue'
-$log = 'D:\Repo\DeepseekHarnessRemoteControl\__restart-desktop.log'
+$log = Join-Path $PSScriptRoot '..\__restart-desktop.log'
 function Log($m) { "$(Get-Date -Format o) $m" | Out-File -LiteralPath $log -Append -Encoding utf8 }
 $exe = 'C:\Users\82285\AppData\Local\Programs\DeepSeek Harness\DeepSeek Harness.exe'
 Log 'scheduled restart waiting'
