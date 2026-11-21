@@ -41,10 +41,59 @@ test('Windows power helper has no side effects on other platforms', () => {
   assert.equal(power.stop(), undefined);
 });
 
+test('Windows power helper turns displays off by default and can leave them on', async () => {
+  const scripts = [];
+  const children = [];
+  const power = createWindowsPower({ platform: 'win32', launch: (exe, args) => {
+    scripts.push(Buffer.from(args.at(-1), 'base64').toString('utf16le'));
+    const child = new Child();
+    children.push(child);
+    return child;
+  } });
+  power.start();
+  assert.match(scripts[0], /\[RemoteWebPower\]::Run\(3000, \$true\)/u);
+  const first = power.stop();
+  children[0].emit('close', 0);
+  await first;
+  power.start({ turnOffDisplay: false });
+  assert.match(scripts[1], /\[RemoteWebPower\]::Run\(3000, \$false\)/u);
+  assert.match(scripts[1], /Continuous \| SystemRequired \| \(turnOffDisplay \? 0u : DisplayRequired\)/u);
+  const second = power.stop();
+  children[1].emit('close', 0);
+  await second;
+});
+
+test('the saved display preference is validated, persisted, and applied to the power helper', async () => {
+  const records = new Map();
+  const credentials = {
+    async readRecord(key) { return records.get(key); },
+    async modifyRecord(key, update) { const next = await update(records.get(key)); records.set(key, next); return next; },
+  };
+  const starts = [];
+  const config = { host: '127.0.0.1', port: 0, publicUrl: '' };
+  const power = () => ({ start: options => starts.push(options), stop() {} });
+  const controller = new WebUiController({ adapter: { dispose() {} }, config, credentials, power: power() });
+  const restarted = new WebUiController({ adapter: { dispose() {} }, config, credentials, power: power() });
+  try {
+    await assert.rejects(controller.invoke({ action: 'save', turnOffDisplay: 'off' }), /关闭显示器设置/u);
+    assert.equal((await controller.invoke({ action: 'save', turnOffDisplay: false })).turnOffDisplay, false);
+    await controller.invoke({ action: 'start' });
+    assert.deepEqual(starts, [{ turnOffDisplay: false }]);
+    await controller.invoke({ action: 'stop' });
+    await restarted.initialize();
+    assert.equal((await restarted.invoke({ action: 'status' })).turnOffDisplay, false);
+    await restarted.invoke({ action: 'start' });
+    assert.deepEqual(starts, [{ turnOffDisplay: false }, { turnOffDisplay: false }]);
+  } finally {
+    await controller.dispose();
+    await restarted.dispose();
+  }
+});
+
 test('power follows successful listener starts, stops, and disposal', async () => {
   let held = false;
   let starts = 0;
-  const power = { start() { held = true; starts += 1; }, stop() { held = false; } };
+  const power = { start(options) { held = true; starts += 1; assert.deepEqual(options, { turnOffDisplay: true }); }, stop() { held = false; } };
   const options = { adapter: { dispose() { assert.equal(held, false); } }, config: { host: '127.0.0.1', port: 0, publicUrl: '' }, power };
   const controller = new WebUiController(options);
   const other = new WebUiController({ ...options, power: { start: () => assert.fail('power started after bind failure'), stop() {} } });

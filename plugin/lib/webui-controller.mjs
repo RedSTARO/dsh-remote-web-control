@@ -9,13 +9,15 @@ function settings(input, defaults) {
   if (!isIP(host)) throw new Error('监听地址必须是 IPv4 或 IPv6 字面量');
   const port = input.port ?? defaults.port;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('端口必须是 0–65535 范围内的整数');
+  const turnOffDisplay = input.turnOffDisplay ?? defaults.turnOffDisplay ?? true;
+  if (typeof turnOffDisplay !== 'boolean') throw new Error('关闭显示器设置必须是布尔值');
   const publicUrl = (input.publicUrl ?? defaults.publicUrl).trim();
   if (publicUrl) {
     let url; try { url = new URL(publicUrl); } catch { throw new Error('publicUrl 必须是完整 URL'); }
     if (!['http:', 'https:'].includes(url.protocol) || url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('publicUrl 必须是 HTTP(S) 根地址');
-    return { host, port, publicUrl: url.origin };
+    return { host, port, publicUrl: url.origin, turnOffDisplay };
   }
-  return { host, port, publicUrl };
+  return { host, port, publicUrl, turnOffDisplay };
 }
 
 function validatePassword(password) {
@@ -59,6 +61,7 @@ export class WebUiController {
       host: this.gateway?.host ?? this.config.host,
       port: this.gateway?.port ?? this.config.port,
       publicUrl: this.config.publicUrl,
+      turnOffDisplay: this.config.turnOffDisplay !== false,
       autoStart: this.saved?.autoStart === true,
       hasCustomPassword: Boolean(this.saved?.password),
       urls: this.gateway?.urls() ?? [],
@@ -107,7 +110,7 @@ export class WebUiController {
     }
     this.gateway = gateway; this.state = 'active';
     this.config = { ...next, port: next.port || this.config.port };
-    if (!this.disposed) this.power.start();
+    if (!this.disposed) this.power.start({ turnOffDisplay: next.turnOffDisplay });
     return this.snapshot(password ? undefined : gateway.password);
   }
   async stop() {

@@ -17,7 +17,7 @@ Choose the **`plugin` subdirectory** (not the repository root) in Desktop's Plug
 3. Copy the shown password and open one of the listed URLs (for example `http://192.168.1.10:3081`).
 
 - Choose a workspace from the remote browser by browsing host folders or entering an absolute host path. This does not open a dialog on the host desktop.
-- On Windows, starting remote access attempts to turn off the display and prevents automatic idle sleep while the listener is active. Stopping releases the sleep request without changing the power plan. Manual sleep, hibernation, shutdown, and lid actions can still interrupt access.
+- On Windows, while the listener is active the Host is prevented from automatic idle sleep. The display setting is checked by default: about three seconds after remote access starts, the host display turns off (host input turns it back on, and it is not turned off again until the listener restarts). Uncheck it to keep the host display on instead; this also overrides the Windows display idle timeout. Either way the Host stays awake, and stopping releases the sleep request without changing the power plan. Manual sleep, hibernation, shutdown, and lid actions can still interrupt access.
 
 For public access, put an HTTPS reverse proxy in front of the listener, enable WebSocket upgrade and streaming (no buffering), and set the public URL field to that HTTPS origin. No identity provider is required, but plain HTTP does not encrypt the password.
 

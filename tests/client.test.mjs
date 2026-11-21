@@ -62,6 +62,11 @@ async function fixture(t, { active = 'zh', remote = false, respond } = {}) {
     text: () => JSON.stringify(root.toJSON()),
     subscriptions: () => subscriptions,
     button: label => root.root.findAllByType('button').find(button => button.children.includes(label)),
+    checkbox: label => {
+      const field = root.root.findAllByType('label').find(node => node.children.includes(label));
+      assert.ok(field, label);
+      return field.findByType('input');
+    },
     async click(label) { const button = this.button(label); assert.ok(button, label); assert.equal(button.props.disabled, false, label); await act(async () => { await button.props.onClick(); }); },
     async input(label, value) { const field = root.root.findAllByType('label').find(node => node.children.includes(label)); assert.ok(field, label); await act(async () => { field.findByType('input').props.onChange({ target: { value } }); }); },
     async language(id) { await act(async () => { snapshot = Object.freeze({ ...snapshot, active: id, revision: snapshot.revision + 1 }); for (const fn of listeners) fn(); }); },
@@ -83,7 +88,7 @@ test('stock Desktop needs no native bridge: status, start, clickable URLs, passw
   assert.deepEqual(f.calls.map(call => call.request), [{ action: 'status' }]);
   assert.equal(f.button('停止远程 WebUI').props.disabled, true);
   await f.click('开启远程 WebUI');
-  assert.deepEqual(f.calls[1].request, { action: 'start', host: '0.0.0.0', port: 3081, publicUrl: '' });
+  assert.deepEqual(f.calls[1].request, { action: 'start', host: '0.0.0.0', port: 3081, publicUrl: '', turnOffDisplay: true });
   assert.equal(f.button('开启远程 WebUI').props.disabled, true);
   const password = f.root.root.findByType('textarea');
   assert.equal(password.props.value, 'random-secret-for-manual-copy'); assert.equal(password.props.readOnly, true);
@@ -137,7 +142,26 @@ test('bind address, port and optional public origin are sent through the same ca
   await f.input('监听地址（IPv4 或 IPv6）', '127.0.0.1'); await f.input('端口', '4099');
   await f.input('公网 URL（可选，仅 HTTP(S) 独占 origin）', 'https://remote.example.com');
   await f.click('开启远程 WebUI');
-  assert.deepEqual(f.calls[1].request, { action: 'start', host: '127.0.0.1', port: 4099, publicUrl: 'https://remote.example.com' });
+  assert.deepEqual(f.calls[1].request, { action: 'start', host: '127.0.0.1', port: 4099, publicUrl: 'https://remote.example.com', turnOffDisplay: true });
+});
+
+test('display-off preference defaults on, persists with save, and rides start', async t => {
+  const f = await fixture(t, { respond: request => request.action === 'start' ? { ...active, password: 'random-secret-for-manual-copy' } : { ...disabled, turnOffDisplay: request.turnOffDisplay } });
+  const box = f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）');
+  assert.equal(box.props.checked, true);
+  await act(async () => { box.props.onChange({ target: { checked: false } }); });
+  assert.equal(f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）').props.checked, false);
+  await f.click('开启远程 WebUI');
+  assert.deepEqual(f.calls[1].request, { action: 'start', host: '0.0.0.0', port: 3081, publicUrl: '', turnOffDisplay: false });
+  await f.click('停止远程 WebUI');
+  await f.click('保存设置');
+  assert.deepEqual(f.calls[3].request, { action: 'save', host: '0.0.0.0', port: 3081, publicUrl: '', turnOffDisplay: false, autoStart: false, clearPassword: false });
+});
+
+test('a saved display-off preference is restored from status', async t => {
+  const f = await fixture(t, { respond: () => ({ ...disabled, turnOffDisplay: false }) });
+  assert.equal(f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）').props.checked, false);
+  assert.match(f.text(), /主机显示器保持常亮/u);
 });
 
 test('invalid ports never dispatch start and backend public-origin errors are shown unchanged', async t => {

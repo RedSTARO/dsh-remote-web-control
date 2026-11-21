@@ -3,7 +3,7 @@ import { win32 } from 'node:path';
 
 // Run on one OS thread: Windows drops the idle-sleep request when that thread exits.
 // A pending read doubles as a cancellable display-off timer and a parent lifetime signal.
-const script = String.raw`
+const script = turnOffDisplay => String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -13,6 +13,7 @@ using System.Runtime.InteropServices;
 public static class RemoteWebPower {
     private const uint Continuous = 0x80000000;
     private const uint SystemRequired = 0x00000001;
+    private const uint DisplayRequired = 0x00000002;
 
     [DllImport("kernel32.dll")]
     private static extern uint SetThreadExecutionState(uint flags);
@@ -20,15 +21,19 @@ public static class RemoteWebPower {
     [DllImport("user32.dll", EntryPoint = "SendNotifyMessageW")]
     private static extern bool SendNotifyMessage(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
 
-    public static void Run(int delayMs) {
-        if (SetThreadExecutionState(Continuous | SystemRequired) == 0)
+    public static void Run(int delayMs, bool turnOffDisplay) {
+        // Besides blocking idle sleep, keep the display awake when it is not turned off.
+        uint flags = Continuous | SystemRequired | (turnOffDisplay ? 0u : DisplayRequired);
+        if (SetThreadExecutionState(flags) == 0)
             throw new InvalidOperationException("Could not prevent Windows idle sleep.");
         try {
             var stop = Console.OpenStandardInput().ReadAsync(new byte[1], 0, 1);
-            if (!stop.Wait(delayMs)) {
+            if (turnOffDisplay && !stop.Wait(delayMs)) {
                 // HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, power off.
                 if (!SendNotifyMessage(new IntPtr(0xffff), 0x0112, new UIntPtr(0xf170), new IntPtr(2)))
                     Console.Error.WriteLine("Could not turn off Windows displays.");
+                stop.Wait();
+            } else {
                 stop.Wait();
             }
         } finally {
@@ -37,16 +42,16 @@ public static class RemoteWebPower {
     }
 }
 '@
-[RemoteWebPower]::Run(3000)
+[RemoteWebPower]::Run(3000, ${turnOffDisplay ? '$true' : '$false'})
 `;
-const encodedScript = Buffer.from(script, 'utf16le').toString('base64');
 
 /** Best-effort, Windows-only power management for a running remote listener. */
 export function createWindowsPower({ platform = process.platform, launch = spawn, warn = console.warn } = {}) {
   let helper;
   return {
-    start() {
+    start({ turnOffDisplay = true } = {}) {
       if (platform !== 'win32' || helper) return;
+      const encodedScript = Buffer.from(script(turnOffDisplay === true), 'utf16le').toString('base64');
       const executable = win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       try {
         const child = launch(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encodedScript], {

@@ -17,7 +17,7 @@ function control(origin) {
 test('saved custom password enables startup after remount without exposing it', { timeout: 20000 }, async t => {
   const f = await hostFixture(t);
   const mount = async () => {
-    const scope = f.ctx.plugin(Plugin, { host: '127.0.0.1', port: 0 });
+    const scope = f.ctx.plugin(Plugin, { host: '127.0.0.1', port: 0, turnOffDisplay: false });
     await scope;
     return scope;
   };
@@ -25,16 +25,18 @@ test('saved custom password enables startup after remount without exposing it', 
   const first = await mount();
   const password = '测试-unique + password';
   assert.equal((await send({ action: 'save', autoStart: true })).status, 400);
-  const saved = await send({ action: 'save', autoStart: true, password });
+  const saved = await send({ action: 'save', autoStart: true, password, turnOffDisplay: false });
   assert.equal(saved.status, 200);
   assert.equal(saved.body.password, undefined);
   assert.equal(saved.body.state, 'disabled');
+  assert.equal(saved.body.turnOffDisplay, false);
   await first.dispose();
   const second = await mount();
   const { body } = await send({ action: 'status' });
   assert.equal(body.autoStart, true);
   assert.equal(body.hasCustomPassword, true);
   assert.equal(body.state, 'active');
+  assert.equal(body.turnOffDisplay, false);
   assert.equal(body.password, undefined);
   const login = await request(body.urls[0], '/__login', {}, { method: 'POST', body: new URLSearchParams({ password }), redirect: 'manual' });
   assert.equal(login.status, 303);
@@ -56,7 +58,7 @@ function cookieOf(response) {
 
 test('the real Host GUI is served through a password listener and stays closed until started', { timeout: 20000 }, async t => {
   const f = await hostFixture(t);
-  const scope = f.ctx.plugin(Plugin, { host: '127.0.0.1', port: 0, publicUrl: '' });
+  const scope = f.ctx.plugin(Plugin, { host: '127.0.0.1', port: 0, publicUrl: '', turnOffDisplay: false });
   await scope;
   t.after(async () => { await scope.dispose(); });
   const send = control(f.origin);

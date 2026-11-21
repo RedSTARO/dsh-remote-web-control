@@ -18,6 +18,7 @@ window.__ModuleLoader__.load({
         urls: 'Open Web UI', clients: 'Connected clients', password: 'Access password — manually select and copy',
         passwordHelp: 'Shown only after starting, and kept only in this page’s memory. Refreshing status does not retrieve it again; reloading this page loses it. Stop and start again to get a new password.',
         customPassword: 'Custom password (at least 12 characters)', passwordSaved: 'Password saved — leave blank to keep it', clearPassword: 'Remove saved password', autoStart: 'Start automatically when DSH starts', save: 'Save settings',
+        displayOff: 'Turn off the host display when remote access starts (Windows only)', displayOffHelp: 'Checked by default: starting remote access turns off the host display to save power; host input turns it back on and it does not turn off again. Unchecked: the host display stays on (overriding the Windows display timeout). Either way this Host is kept awake so remote access is not interrupted; this option is locked while remote access is active, so stop it to change. Manual sleep, hibernation, shutdown and lid actions can still interrupt it.',
         saveHelp: 'Save to keep these settings across restarts. Auto-start requires a saved custom password. Without a custom password, manual start generates one.',
         manual: 'Status refreshes when this section opens and after actions, not continuously.',
         failure: 'Operation failed', validation: 'Enter a bind address and a whole-number port from 1 to 65535.',
@@ -36,6 +37,7 @@ window.__ModuleLoader__.load({
         urls: '打开 WebUI', clients: '已连接客户端', password: '访问口令——请手动选择并复制',
         passwordHelp: '仅在开启后显示，仅保留在当前页面内存中。刷新状态不会回读口令；重新加载页面后会丢失。停止后再次开启可生成新口令。',
         customPassword: '自定义口令（至少 12 个字符）', passwordSaved: '已保存口令，留空则保留', clearPassword: '移除已保存的口令', autoStart: 'DSH 启动时自动开启', save: '保存设置',
+        displayOff: '开启远程访问时关闭主机显示器（熄屏，仅 Windows）', displayOffHelp: '默认勾选：启动远程访问后约 3 秒自动关闭主机显示器以省电，主机端有输入会点亮显示器且不会再次自动熄屏。取消勾选：主机显示器保持常亮（覆盖系统显示器超时）。两种选择都会阻止系统自动休眠，避免中断远程访问；远程访问开启期间此项不可修改，请先停止。手动睡眠、休眠、关机或合盖仍可能中断。',
         saveHelp: '保存后设置在重启后仍然有效。自动开启需要保存自定义口令；未设置口令时，手动开启会生成随机口令。',
         manual: '打开此设置和操作后获取状态，不持续轮询。',
         failure: '操作失败', validation: '请填写监听地址及 1–65535 范围内的整数端口。',
@@ -54,6 +56,7 @@ window.__ModuleLoader__.load({
       const [password, setPassword] = React.useState('');
       const [customPassword, setCustomPassword] = React.useState('');
       const [autoStart, setAutoStart] = React.useState(false);
+      const [turnOffDisplay, setTurnOffDisplay] = React.useState(true);
       const [clearPassword, setClearPassword] = React.useState(false);
       const mounted = React.useRef(true);
       const pending = React.useRef(false);
@@ -73,6 +76,7 @@ window.__ModuleLoader__.load({
             if (typeof next.host === 'string') setHost(next.host);
             if (Number.isInteger(next.port)) setPort(String(next.port));
             if (typeof next.publicUrl === 'string') setPublicUrl(next.publicUrl);
+            if (typeof next.turnOffDisplay === 'boolean') setTurnOffDisplay(next.turnOffDisplay);
           }
         } catch (error) {
           if (mounted.current) setMessage(error instanceof Error ? error.message : String(error?.message ?? error));
@@ -91,7 +95,7 @@ window.__ModuleLoader__.load({
         if (!host.trim() || !/^\d+$/u.test(port) || !Number.isInteger(number) || number < 1 || number > 65535) {
           setMessage(t('validation')); return;
         }
-        return call({ action, host: host.trim(), port: number, publicUrl: publicUrl.trim(),
+        return call({ action, host: host.trim(), port: number, publicUrl: publicUrl.trim(), turnOffDisplay,
           ...(action === 'save' ? { autoStart, clearPassword } : {}),
           ...(customPassword && !clearPassword ? { password: customPassword } : {}),
         });
@@ -121,6 +125,8 @@ window.__ModuleLoader__.load({
           field('customPassword', customPassword, setCustomPassword, { type: 'password', autoComplete: 'new-password', minLength: 12, ...(clearPassword ? { placeholder: t('clearPassword') } : { placeholder: snapshot?.hasCustomPassword ? t('passwordSaved') : undefined }), disabled: clearPassword }),
           snapshot?.hasCustomPassword ? h('label', null, h('input', { type: 'checkbox', checked: clearPassword, disabled: !editable, onChange: event => { setClearPassword(event.target.checked); if (event.target.checked) setAutoStart(false); } }), t('clearPassword')) : null,
           h('label', null, h('input', { type: 'checkbox', checked: autoStart, disabled: !editable || clearPassword, onChange: event => setAutoStart(event.target.checked) }), t('autoStart')),
+          h('label', null, h('input', { type: 'checkbox', checked: turnOffDisplay, disabled: !editable, onChange: event => setTurnOffDisplay(event.target.checked) }), t('displayOff')),
+          h('p', null, t('displayOffHelp')),
           h('p', null, t('saveHelp')),
           h('div', { className: 'rwc-actions' },
             h('button', { disabled: !editable, onClick: () => submit('save') }, t('save')),

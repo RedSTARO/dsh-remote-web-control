@@ -9,6 +9,7 @@ export const Config = z.object({
   host: z.string().default('::'),
   port: z.natural().min(0).max(65535).default(3081),
   publicUrl: z.string().default(''),
+  turnOffDisplay: z.boolean().default(true),
 });
 
 const MAX_CONTROL_BODY = 64 * 1024;
