@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Remote web control",
+    "description": "Open this Desktop's full Web UI in a browser. Off by default; after starting, anyone with the access password has the same capability as the desktop user."
+  }
+}

@@ -1,0 +1,4 @@
+- insert:
+    - id: local-remote-web-control
+      name: '@local/dsh-remote-web-control'
+      config: {}
