@@ -4,6 +4,11 @@ export function createWebUiAdapter(ctx) {
   const gateway = ctx.get('typertGateway'), modules = ctx.get('clientModules');
   const handler = connection.createSharedFetchHandler('/api');
   const peers = new Set();
+  // The same Host also renders the Desktop UI. Mark only this listener's Peers
+  // through the normal index boot pipeline, before any Client plugin activates.
+  ctx.on('webserver/index-inject', (table, peer) => {
+    if (peers.has(peer)) table.push({ kind: 'global', name: '__DSH_REMOTE_WEB__', value: true });
+  });
   return {
     createPeer() {
       const peer = connection.createPeer({ principal: { kind: 'owner' }, interactions: 'answer' });

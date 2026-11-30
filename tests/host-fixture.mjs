@@ -15,9 +15,11 @@ import Loop from '@deepseek-ai/dsh-agent-loop';
 import Controller from '@deepseek-ai/dsh-api-session-controller';
 import * as Executor from '@deepseek-ai/dsh-tool-executor-native';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
+import { WebUiController } from '../plugin/lib/webui-controller.mjs';
 
 const require = createRequire(import.meta.url);
 const fromController = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'));
+const startWebUi = WebUiController.prototype.start;
 export async function dependency(name, via) {
   const owner = via ? createRequire(fromController.resolve(`@deepseek-ai/dsh-${via}`)) : fromController;
   return import(pathToFileURL(owner.resolve(`@deepseek-ai/dsh-${name}`)).href);
@@ -32,6 +34,11 @@ export async function until(predicate, message = 'condition', timeoutMs = 3000) 
 }
 
 export async function hostFixture(t) {
+  // Exercise the real plugin/listener without changing this machine's power state.
+  t.mock.method(WebUiController.prototype, 'start', async function (...args) {
+    this.power = { start() {}, stop() {} };
+    return startWebUi.apply(this, args);
+  });
   const root = await mkdtemp(join(tmpdir(), 'dsh-real-host-'));
   const ctx = new Context();
   const failures = [];
@@ -122,6 +129,10 @@ export async function hostFixture(t) {
     graph: () => ({ rev: 'test-rev', entries: [], batches: [], release: { version: '0.2.2-rc.1' } }),
     onGraphChanged: () => () => {}, onRebuilt: () => () => {},
   });
-  ctx.webServer.register({ kind: 'exact', path: '/', resource: async () => new Response('<!doctype html><html><head></head><body><div id="root"></div></body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } }) });
+  ctx.webServer.register({ kind: 'exact', path: '/', resource: async (request, peer) => {
+    const shell = '<!doctype html><html><head><script type="module" src="./assets/app.js"></script></head><body><div id="root"></div></body></html>';
+    const html = request.method === 'HEAD' ? null : ctx.webServer.renderIndex(shell, peer ?? ctx.connection.browserPeer);
+    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  } });
   return { ctx, root, failures, calls, agent: ctx.agents.get('shared'), origin: ctx.webServer.getOrigin() };
 }

@@ -1,8 +1,28 @@
+import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
-import { WebUiGateway } from './webui-gateway.mjs';
+import { isProbeKey, WebUiGateway } from './webui-gateway.mjs';
 import { createWindowsPower } from './windows-power.mjs';
 
 export const ACCESS_KEY = 'local-remote-web-control/access';
+export const INSTANCE_KEY = 'local-remote-web-control/instance';
+
+function recordedProbeKey(record) {
+  const probeKey = record?.kind === 'grant' ? record.payload?.probeKey : undefined;
+  return isProbeKey(probeKey) ? probeKey : undefined;
+}
+
+async function loadProbeKey(credentials) {
+  const existing = recordedProbeKey(await credentials.readRecord(INSTANCE_KEY));
+  if (existing) return existing;
+  // Check again under the credential provider's write lock before creating the key.
+  const record = await credentials.modifyRecord(INSTANCE_KEY, async current => {
+    if (recordedProbeKey(current)) return undefined;
+    return { kind: 'grant', payload: { probeKey: randomBytes(32).toString('hex') } };
+  });
+  const key = recordedProbeKey(record);
+  if (!key) throw new Error('RemoteDSH probe key was not persisted');
+  return key;
+}
 
 function settings(input, defaults) {
   const host = String(input.host ?? defaults.host).trim().replace(/^\[|\]$/gu, '');
@@ -100,11 +120,13 @@ export class WebUiController {
     const password = request.password || this.saved?.password;
     if (password !== undefined && password !== '') validatePassword(password);
     this.state = 'starting'; this.error = undefined;
-    const gateway = new WebUiGateway({ adapter: this.adapter, ...next, password: password || undefined });
+    let gateway;
     try {
+      const probeKey = await loadProbeKey(this.credentials);
+      gateway = new WebUiGateway({ adapter: this.adapter, ...next, password: password || undefined, probeKey });
       await gateway.listen();
     } catch (error) {
-      try { await gateway.close(); } catch { /* The listener never started. */ }
+      try { await gateway?.close(); } catch { /* The listener never started. */ }
       this.state = 'error'; this.error = `监听 ${next.host}:${next.port} 失败：${error?.message ?? String(error)}`;
       throw new Error(this.error);
     }

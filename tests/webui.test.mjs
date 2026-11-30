@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, on, once } from 'node:events';
+import { mkdir, realpath } from 'node:fs/promises';
+import path from 'node:path';
 import WebSocket from 'ws';
 import { hostFixture, prompt, rpcRequest } from './host-fixture.mjs';
 import { createWebUiAdapter } from '../plugin/lib/webui-adapter.mjs';
@@ -89,19 +91,29 @@ test('the real Host GUI is served through a password listener and stays closed u
 
   const index = await request(origin, '/', { cookie });
   assert.equal(index.status, 200);
+  assert.equal(index.headers.get('cache-control'), 'no-store');
   const html = await index.text();
-  assert.match(html, /__DSH_REMOTE_WEB__/u); assert.match(html, /<div id="root">/u);
-  assert.match(html, /<script src="\/__remote-picker\.js"><\/script>/u);
+  assert.match(html, /__DSH_REMOTE_WEB__[^<]*<\/script><script type="module"/u);
+  assert.match(html, /<div id="root">/u);
+  assert.doesNotMatch(html, /__DSH_DIRECTORY_PICKER__|__remote-picker\.js/u);
+  assert.equal((await request(origin, '/', { cookie }, { method: 'HEAD' })).status, 200);
+  const desktopIndex = await request(f.origin, '/');
+  assert.equal(desktopIndex.status, 200);
+  assert.doesNotMatch(await desktopIndex.text(), /__DSH_REMOTE_WEB__/u);
+
   assert.equal((await request(origin, '/__remote-directories')).status, 401);
-  assert.equal((await request(origin, '/__remote-picker.js')).status, 401);
-  const picker = await request(origin, '/__remote-picker.js', { cookie });
-  assert.equal(picker.status, 200);
-  assert.match(await picker.text(), /__DSH_DIRECTORY_PICKER__/u);
-  const folders = await request(origin, '/__remote-directories', { cookie });
+  assert.equal((await request(origin, '/__remote-directories', { cookie }, { method: 'POST' })).status, 405);
+  const target = path.join(await realpath(f.root), '远程 工作区');
+  await mkdir(target);
+  const listPath = '/__remote-directories?' + new URLSearchParams({ path: path.dirname(target) });
+  const folders = await request(origin, listPath, { cookie });
   assert.equal(folders.status, 200);
   assert.equal(folders.headers.get('cache-control'), 'no-store');
-  assert.ok(Array.isArray((await folders.json()).directories));
+  assert.deepEqual((await folders.json()).directories, [{ name: '远程 工作区', path: target }]);
   assert.equal((await request(origin, '/__remote-directories?path=relative', { cookie })).status, 400);
+  const nativePick = await request(origin, '/api/directoryPicker/pick', { cookie }, { method: 'POST' });
+  assert.equal(nativePick.status, 403);
+  assert.match(await nativePick.text(), /host-native picker/u);
   assert.equal((await request(origin, '/remote-web-control/control', { cookie })).status, 404);
   assert.equal((await request(origin, '/remote-web-control/control', { cookie }, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' }, body: '{"action":"stop"}' })).status, 405);
 

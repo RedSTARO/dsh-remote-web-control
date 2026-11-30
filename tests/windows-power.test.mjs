@@ -94,7 +94,11 @@ test('power follows successful listener starts, stops, and disposal', async () =
   let held = false;
   let starts = 0;
   const power = { start(options) { held = true; starts += 1; assert.deepEqual(options, { turnOffDisplay: true }); }, stop() { held = false; } };
-  const options = { adapter: { dispose() { assert.equal(held, false); } }, config: { host: '127.0.0.1', port: 0, publicUrl: '' }, power };
+  const credentials = {
+    async readRecord() { return undefined; },
+    async modifyRecord(_key, update) { return update(undefined); },
+  };
+  const options = { adapter: { dispose() { assert.equal(held, false); } }, config: { host: '127.0.0.1', port: 0, publicUrl: '' }, credentials, power };
   const controller = new WebUiController(options);
   const other = new WebUiController({ ...options, power: { start: () => assert.fail('power started after bind failure'), stop() {} } });
   try {

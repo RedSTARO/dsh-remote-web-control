@@ -8,9 +8,12 @@ import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/w
 
 // Run the distributed ModuleLoader factory with real React. Selector binding models
 // ui-renderer bind.ts; this tests subscription behavior, not browser/DOM appearance.
-async function fixture(t, { active = 'zh', remote = false, respond } = {}) {
+const directorySlots = ['sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow', 'workspace.picker.directoryFlow'];
+const directoryFactory = 'remote-web-control.directoryPicker';
+
+async function fixture(t, { active = 'zh', remote = false, respond, listDirectories } = {}) {
   const source = await readFile(new URL('../plugin/client.js', import.meta.url), 'utf8');
-  const dictionaries = new Map(), listeners = new Set(), effects = [], registrations = [], calls = [];
+  const dictionaries = new Map(), listeners = new Set(), effects = [], registrations = [], factories = new Map(), calls = [], scans = [];
   let snapshot = Object.freeze({ active, revision: 0, locales: [] }), module, subscriptions = 0;
   const locale = {
     register(ns, id, dict) { dictionaries.set(`${ns}:${id}`, dict); return () => dictionaries.delete(`${ns}:${id}`); },
@@ -23,42 +26,89 @@ async function fixture(t, { active = 'zh', remote = false, respond } = {}) {
     Object.defineProperty(window, name, { get() { throw new Error(`Unexpected ${name} dependency`); } });
   }
   const fetch = async (url, options) => {
+    if (url.startsWith('/__remote-directories')) {
+      const path = new URL(url, 'http://remote.invalid').searchParams.get('path');
+      scans.push({ path, options });
+      const reply = await listDirectories?.(path, options.signal);
+      assert.ok(reply, 'a directory scan was expected');
+      return { ok: (reply.status ?? 200) === 200, status: reply.status ?? 200, async json() { return reply; } };
+    }
     const request = JSON.parse(options.body);
     calls.push({ url, options, request });
     const reply = await (respond?.(request, calls.length) ?? { state: 'disabled', host: '0.0.0.0', port: 3081, publicUrl: '', urls: [], clients: 0 });
     return { ok: reply.ok ?? true, status: reply.status ?? 200, async json() { return reply.body ?? reply; } };
   };
-  runInNewContext(source, { window, fetch, URL });
+  runInNewContext(source, { window, fetch, URL, URLSearchParams, AbortController });
   assert.equal(module.id, '@local/dsh-remote-web-control');
   const plugin = module.factory(name => { assert.equal(name, 'react'); return React; });
   assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale']);
   plugin.apply({ locale,
     effect(setup) { const off = setup(); effects.push(off); return off; },
     slots: {
-      inject(name, setup) { assert.equal(name, 'settings.section'); const off = setup(); effects.push(off); return off; },
+      inject(name, setup) {
+        assert.ok(name === 'settings.section' || directorySlots.includes(name));
+        const off = setup(); effects.push(off); return off;
+      },
       register(options, component) { registrations.push({ options, component }); return () => { registrations.pop(); }; },
+      registerFactory(options, component) {
+        factories.set(options.name, { options, component });
+        effects.push(() => factories.delete(options.name));
+      },
     },
   });
-  assert.equal(registrations.length, 1);
-  const { component: Page, options } = registrations[0], injected = options.inject();
+  assert.deepEqual(registrations.map(({ options }) => options.name), remote ? ['settings.section', ...directorySlots] : ['settings.section']);
+  assert.deepEqual([...factories.keys()], remote ? [directoryFactory] : []);
+  if (remote) {
+    assert.equal(factories.get(directoryFactory).options.scope, 'root');
+    assert.ok(registrations.slice(1).every(({ component }) => component === factories.get(directoryFactory).component));
+  }
+  const { options } = registrations[0], injected = options.inject();
   assert.equal(options.name, 'settings.section'); assert.equal(options.id, 'local-remote-web-control'); assert.equal(options.order, 30);
-  const bindings = Object.fromEntries(Object.entries(injected.hooks).map(([name, observable]) => [
-    `use${name[0].toUpperCase()}${name.slice(1)}`, selector => {
-      assert.equal(typeof selector, 'function', 'observable hook requires an explicit selector');
-      return useSyncExternalStoreWithSelector(observable.subscribe, observable.getSnapshot, undefined, selector);
-    },
-  ]));
-  const { hooks: _hooks, ...values } = injected;
+  function render({ component, options }, props) {
+    const { hooks, ...values } = options.inject();
+    const bindings = Object.fromEntries(Object.entries(hooks).map(([name, observable]) => [
+      `use${name[0].toUpperCase()}${name.slice(1)}`, selector => {
+        assert.equal(typeof selector, 'function', 'observable hook requires an explicit selector');
+        return useSyncExternalStoreWithSelector(observable.subscribe, observable.getSnapshot, undefined, selector);
+      },
+    ]));
+    return React.createElement(component, { ...values, ...bindings, ...props });
+  }
   let root;
-  await act(async () => { root = TestRenderer.create(React.createElement(Page, { ...values, ...bindings, close() {} })); });
+  const pickerViews = [];
+  await act(async () => { root = TestRenderer.create(render(registrations[0], { close() {} })); });
   // The open-time status request settles after the mounting effect; flush it before assertions.
   await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
   t.after(() => {
-    act(() => root.unmount());
+    act(() => { for (const view of pickerViews) view.unmount(); root.unmount(); });
     for (const off of effects.reverse()) off?.();
     assert.equal(listeners.size, 0); assert.equal(dictionaries.size, 0); assert.equal(registrations.length, 0);
   });
-  return { root, options, injected, calls,
+  return { root, options, injected, calls, scans,
+    async picker(name = directorySlots[0]) {
+      const entry = registrations.find(({ options }) => options.name === name);
+      assert.ok(entry); assert.equal(entry.options.priority, -1);
+      const outcomes = [];
+      let owner = {
+        open: false, busy: false,
+        onPicked: path => outcomes.push({ path }),
+        onCancel: () => outcomes.push('cancel'),
+        onError: error => outcomes.push({ error }),
+      };
+      let view;
+      await act(async () => { view = TestRenderer.create(render(entry, owner)); });
+      pickerViews.push(view);
+      return { view, outcomes,
+        button: label => view.root.findAllByType('button').find(button => button.children.includes(label)),
+        text: () => JSON.stringify(view.toJSON()),
+        async click(label) {
+          const button = this.button(label); assert.ok(button, label); assert.equal(button.props.disabled, false, label);
+          await act(async () => { await button.props.onClick(); });
+        },
+        async input(value) { await act(async () => { view.root.findByType('input').props.onChange({ target: { value } }); }); },
+        async update(patch) { owner = { ...owner, ...patch }; await act(async () => view.update(render(entry, owner))); },
+      };
+    },
     text: () => JSON.stringify(root.toJSON()),
     subscriptions: () => subscriptions,
     button: label => root.root.findAllByType('button').find(button => button.children.includes(label)),
@@ -135,6 +185,88 @@ test('remote pages do not fetch management, show no controls, and stay localized
   assert.equal(f.root.root.findAllByType('button').length, 0); assert.equal(f.root.root.findAllByType('input').length, 0);
   await assert.rejects(f.injected.invoke({ action: 'start' }), /original Desktop/u);
   await f.language('en'); assert.match(f.text(), /This is a remote page/u); assert.equal(f.calls.length, 0);
+});
+
+test('all three remote Add workspace slots open the same browser picker and report one path per open', async t => {
+  const home = 'C:\\Users\\host-user', folder = home + '\\工作 区';
+  const f = await fixture(t, { remote: true, listDirectories(path) {
+    if (path === folder) return { current: folder, parent: home, directories: [], truncated: false };
+    assert.equal(path, null);
+    return { current: home, parent: 'C:\\Users', directories: [{ name: '工作 区', path: folder }], truncated: false };
+  } });
+  for (const name of directorySlots) {
+    const picker = await f.picker(name);
+    assert.equal(picker.view.toJSON(), null);
+    await picker.update({ open: true });
+    assert.match(picker.text(), /选择工作区目录/u);
+    assert.match(picker.text(), /主机上的目录/u);
+    await picker.click('工作 区');
+    assert.match(picker.text(), /没有子目录/u);
+    const confirm = picker.button('选择此目录').props.onClick;
+    await act(async () => { confirm(); confirm(); });
+    await picker.update({ busy: true });
+    assert.deepEqual(picker.outcomes, [{ path: folder }]);
+    assert.equal(picker.button('取消').props.disabled, true);
+    picker.view.root.findByType('dialog').props.onCancel({ preventDefault() {} });
+    assert.deepEqual(picker.outcomes, [{ path: folder }]);
+    await picker.update({ open: false, busy: false });
+    assert.equal(picker.view.toJSON(), null);
+  }
+  assert.deepEqual(f.scans.map(scan => scan.path), [null, folder, null, folder, null, folder]);
+  assert.equal(f.calls.length, 0);
+});
+
+test('typed host paths recover from failure and work across drives; Escape cancels without adopting', async t => {
+  const home = 'C:\\Users\\host-user', parent = 'C:\\Users', folder = 'D:\\别的盘 & 目录';
+  const f = await fixture(t, { remote: true, active: 'en', listDirectories(path) {
+    if (path === 'not absolute') return { status: 400 };
+    const current = path ?? home;
+    return { current, parent: current === home ? parent : null, directories: [], truncated: false };
+  } });
+  const picker = await f.picker();
+  await picker.update({ open: true });
+  await picker.click('Parent folder');
+  assert.equal(f.scans.at(-1).path, parent);
+  await picker.input('not absolute');
+  assert.equal(picker.button('Select this folder').props.disabled, true);
+  await picker.click('Open path');
+  assert.match(picker.text(), /Could not read this folder/u);
+  assert.equal(picker.view.root.findByType('input').props.value, 'not absolute');
+  await picker.input(folder);
+  const input = picker.view.root.findByType('input');
+  const enter = isComposing => ({ key: 'Enter', nativeEvent: { isComposing }, preventDefault() {}, stopPropagation() {} });
+  await act(async () => { await input.props.onKeyDown(enter(true)); });
+  assert.equal(f.scans.at(-1).path, 'not absolute');
+  await act(async () => { await input.props.onKeyDown(enter(false)); });
+  assert.equal(f.scans.at(-1).path, folder);
+  assert.equal(picker.button('Select this folder').props.disabled, false);
+  assert.deepEqual(picker.outcomes, []);
+  await act(async () => { picker.view.root.findByType('dialog').props.onCancel({ preventDefault() {} }); });
+  assert.deepEqual(picker.outcomes, ['cancel']);
+});
+
+test('typing and closing abort directory scans, and expired login is distinguished', async t => {
+  const pending = Promise.withResolvers();
+  const f = await fixture(t, { remote: true, listDirectories(path) {
+    if (path === null) return pending.promise;
+    return { status: 401 };
+  } });
+  const picker = await f.picker();
+  await picker.update({ open: true });
+  assert.match(picker.text(), /正在读取主机目录/u);
+  const initial = f.scans[0].options.signal;
+  await picker.input('D:\\Projects');
+  assert.equal(initial.aborted, true);
+  await act(async () => pending.resolve({ current: 'C:\\Users', directories: [] }));
+  assert.equal(picker.view.root.findByType('input').props.value, 'D:\\Projects');
+  await picker.click('打开路径');
+  assert.match(picker.text(), /远程登录已过期/u);
+  assert.equal(picker.view.root.findByType('a').props.href, '/__login');
+  await picker.update({ open: false });
+  await picker.update({ open: true });
+  await act(async () => { picker.button('主目录').props.onClick(); picker.button('取消').props.onClick(); });
+  assert.equal(f.scans.at(-1).options.signal.aborted, true);
+  assert.deepEqual(picker.outcomes, ['cancel']);
 });
 
 test('bind address, port and optional public origin are sent through the same callback', async t => {

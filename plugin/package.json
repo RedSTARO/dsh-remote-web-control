@@ -11,7 +11,7 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "lib/*.mjs", "lib/remote-picker.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "LICENSE", "README.md"],
+  "files": ["index.js", "client.js", "lib/*.mjs", "cordis.patch.yml", "locale/*.json", "icon.svg", "LICENSE", "README.md"],
   "dependencies": { "@deepseek-ai/schemastery": "~3.19.0", "ws": "8.21.3" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },

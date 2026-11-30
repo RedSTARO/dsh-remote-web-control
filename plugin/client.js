@@ -22,6 +22,13 @@ window.__ModuleLoader__.load({
         saveHelp: 'Save to keep these settings across restarts. Auto-start requires a saved custom password. Without a custom password, manual start generates one.',
         manual: 'Status refreshes when this section opens and after actions, not continuously.',
         failure: 'Operation failed', validation: 'Enter a bind address and a whole-number port from 1 to 65535.',
+        pickerTitle: 'Select a workspace folder', pickerHelp: 'Browse folders on the host running DSH, not on this device. You can also paste an absolute path, such as D:\\Projects.',
+        pickerPath: 'Host folder path', pickerBrowse: 'Open path', pickerHome: 'Home folder', pickerUp: 'Parent folder',
+        pickerLoading: 'Reading host folders…', pickerEmpty: 'No subfolders.', pickerTruncated: 'Only some subfolders are shown. Enter a full path to open a folder not listed here.',
+        pickerFailure: 'Could not read this folder. Check that the absolute path exists and can be read on the host.',
+        pickerSignedOut: 'Your remote session has expired.', pickerLogin: 'Sign in again',
+        pickerCancel: 'Cancel', pickerSelect: 'Select this folder', pickerAdding: 'Adding workspace…',
+        pickerFolders: 'Subfolders', pickerCurrent: 'Browsing:', pickerUnsupported: 'This browser cannot open the workspace picker. Try a current browser.',
       },
       zh: {
         title: '远程网页控制',
@@ -41,9 +48,161 @@ window.__ModuleLoader__.load({
         saveHelp: '保存后设置在重启后仍然有效。自动开启需要保存自定义口令；未设置口令时，手动开启会生成随机口令。',
         manual: '打开此设置和操作后获取状态，不持续轮询。',
         failure: '操作失败', validation: '请填写监听地址及 1–65535 范围内的整数端口。',
+        pickerTitle: '选择工作区目录', pickerHelp: '选择运行 DSH 的主机上的目录，而不是当前设备的目录。也可粘贴绝对路径，例如 D:\\Projects。',
+        pickerPath: '主机目录路径', pickerBrowse: '打开路径', pickerHome: '主目录', pickerUp: '上一级',
+        pickerLoading: '正在读取主机目录…', pickerEmpty: '没有子目录。', pickerTruncated: '仅显示部分子目录，可输入完整路径打开未列出的目录。',
+        pickerFailure: '无法读取此目录。请确认主机上的绝对路径存在且可以读取。',
+        pickerSignedOut: '远程登录已过期。', pickerLogin: '重新登录',
+        pickerCancel: '取消', pickerSelect: '选择此目录', pickerAdding: '正在添加工作区…',
+        pickerFolders: '子目录', pickerCurrent: '正在浏览：', pickerUnsupported: '此浏览器无法打开目录选择器，请换用较新版本的浏览器。',
       },
     };
     const styles = '.rwc{color:var(--dsw-alias-label-primary);max-width:760px;padding:20px;display:grid;gap:14px}.rwc h2,.rwc h3,.rwc p{margin:0}.rwc p{line-height:1.6;color:var(--dsw-alias-label-secondary)}.rwc-box{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:16px;display:grid;gap:12px}.rwc .rwc-warning{border:2px solid var(--dsw-alias-state-warning-primary)}.rwc-warning strong{color:var(--dsw-alias-state-warning-primary)}.rwc-field{display:grid;gap:6px}.rwc input,.rwc textarea,.rwc button{font:inherit;color:inherit;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:8px 10px;background:var(--dsw-alias-bg-base)}.rwc button{cursor:pointer;width:fit-content}.rwc button:disabled,.rwc input:disabled{opacity:.5;cursor:not-allowed}.rwc input:focus-visible,.rwc textarea:focus-visible,.rwc button:focus-visible,.rwc a:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}.rwc-actions{display:flex;gap:10px;flex-wrap:wrap}.rwc .rwc-error{color:var(--dsw-alias-state-error-primary);white-space:pre-wrap;overflow-wrap:anywhere}.rwc a{color:var(--dsw-alias-brand-primary);overflow-wrap:anywhere}.rwc textarea{width:100%;box-sizing:border-box;resize:vertical}';
+    const directorySlots = ['sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow', 'workspace.picker.directoryFlow'];
+    // Other workspace menus can reuse this flow (open/busy/onPicked/onCancel/onError).
+    const directoryFactory = 'remote-web-control.directoryPicker';
+    const pickerStyles = `
+      .rwc-picker{box-sizing:border-box;width:min(34rem,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;
+        padding:20px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;
+        background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit}
+      .rwc-picker::backdrop{background:color-mix(in srgb,var(--dsw-alias-bg-base) 65%,transparent)}
+      .rwc-picker h2,.rwc-picker p{margin:0;overflow-wrap:anywhere}
+      .rwc-picker h2{font-size:16px;font-weight:600}
+      .rwc-picker p{color:var(--dsw-alias-label-secondary);line-height:1.5}
+      .rwc-picker-content{display:grid;gap:12px}
+      .rwc-picker-nav,.rwc-picker-form-row,.rwc-picker-actions{display:flex;gap:8px;flex-wrap:wrap}
+      .rwc-picker-actions{justify-content:flex-end}
+      .rwc-picker label{display:block;margin-bottom:4px}
+      .rwc-picker input,.rwc-picker button{box-sizing:border-box;min-height:36px;padding:6px 10px;font:inherit;color:inherit;
+        border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+      .rwc-picker input{flex:1 1 11rem;min-width:0}
+      .rwc-picker button{cursor:pointer}
+      .rwc-picker button:disabled{opacity:.55;cursor:default}
+      .rwc-picker :is(input,button,a,ul):focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+      .rwc-picker-list{margin:0;padding:4px;list-style:none;max-height:min(32dvh,17rem);overflow:auto;
+        border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
+      .rwc-picker-list button{width:100%;text-align:start;overflow-wrap:anywhere;background:transparent;border:0}
+      .rwc-picker-list button:enabled:hover{background:var(--dsw-alias-bg-layer-1)}
+      .rwc-picker button.rwc-picker-select{border-color:var(--dsw-alias-brand-primary);font-weight:600}
+      .rwc-picker p[role=alert]{color:var(--dsw-alias-state-error-primary)}
+      @media (pointer:coarse){.rwc-picker button,.rwc-picker input{min-height:44px}.rwc-picker input{font-size:16px}}
+    `;
+    function DirectoryFlow(props) {
+      return props.open ? h(DirectoryDialog, props) : null;
+    }
+    function DirectoryDialog({ busy, onPicked, onCancel, onError, translate: t, useLanguage }) {
+      const language = useLanguage(snapshot => snapshot.active);
+      const id = React.useId();
+      const modal = React.useRef(null), list = React.useRef(null), scan = React.useRef(null);
+      const reported = React.useRef(false), composing = React.useRef(false);
+      const latestError = React.useRef(onError);
+      latestError.current = onError;
+      const [listing, setListing] = React.useState(null);
+      const [path, setPath] = React.useState('');
+      const [status, setStatus] = React.useState('loading');
+      const [submitted, setSubmitted] = React.useState(false);
+      const locked = busy || submitted;
+      const canSelect = !locked && status === 'ready' && listing !== null && path === listing.current;
+      const cancelScan = React.useCallback(() => { scan.current?.abort(); scan.current = null; }, []);
+      const browse = React.useCallback(async target => {
+        if (reported.current) return;
+        cancelScan();
+        const request = new AbortController();
+        scan.current = request;
+        setStatus('loading');
+        setPath(target ?? '');
+        try {
+          const query = target === undefined ? '' : '?' + new URLSearchParams({ path: target });
+          const response = await fetch('/__remote-directories' + query, { signal: request.signal, cache: 'no-store' });
+          if (request.signal.aborted) return;
+          if (response.status === 401) { setStatus('signedOut'); return; }
+          if (!response.ok) throw new Error();
+          const next = await response.json();
+          if (request.signal.aborted) return;
+          if (typeof next?.current !== 'string' || !next.current || !Array.isArray(next.directories)) throw new Error();
+          setListing(next);
+          setPath(next.current);
+          setStatus('ready');
+        } catch {
+          if (!request.signal.aborted) setStatus('failure');
+        } finally {
+          if (scan.current === request) scan.current = null;
+        }
+      }, [cancelScan]);
+      React.useEffect(() => {
+        const dialog = modal.current;
+        if (dialog) {
+          try { dialog.showModal(); }
+          catch {
+            if (!reported.current) {
+              reported.current = true;
+              latestError.current(t('pickerUnsupported'));
+            }
+            return;
+          }
+        }
+        void browse();
+        return () => { cancelScan(); dialog?.close(); };
+      }, [browse, cancelScan, t]);
+      const cancel = () => {
+        if (locked || reported.current) return;
+        reported.current = true;
+        cancelScan();
+        onCancel();
+      };
+      const select = () => {
+        if (!canSelect || reported.current || scan.current) return;
+        reported.current = true;
+        setSubmitted(true);
+        onPicked(listing.current);
+      };
+      const note = locked ? t('pickerAdding') : status === 'loading' ? t('pickerLoading')
+        : status === 'ready' && listing.truncated ? t('pickerTruncated')
+          : status === 'ready' && listing.directories.length === 0 ? t('pickerEmpty') : null;
+      return h('dialog', { ref: modal, className: 'rwc-picker', role: 'dialog', 'aria-modal': true,
+        'aria-labelledby': id, 'aria-describedby': `${id}-help`, lang: language,
+        onKeyDown: event => { if (event.key === 'Escape') event.stopPropagation(); },
+        onCancel: event => { event.preventDefault(); cancel(); } },
+      h('style', null, pickerStyles),
+      h('div', { className: 'rwc-picker-content' },
+        h('h2', { id }, t('pickerTitle')),
+        h('p', { id: `${id}-help` }, t('pickerHelp')),
+        h('div', { className: 'rwc-picker-nav' },
+          h('button', { type: 'button', disabled: locked, onClick: () => browse() }, t('pickerHome')),
+          h('button', { type: 'button', disabled: locked || !listing?.parent, onClick: () => {
+            list.current?.focus({ preventScroll: true });
+            return browse(listing.parent);
+          } }, t('pickerUp'))),
+        h('div', null,
+          h('label', { htmlFor: `${id}-path` }, t('pickerPath')),
+          h('div', { className: 'rwc-picker-form-row' },
+            h('input', { id: `${id}-path`, type: 'text', value: path, disabled: locked, autoComplete: 'off', spellCheck: false,
+              onCompositionStart: () => { composing.current = true; }, onCompositionEnd: () => { composing.current = false; },
+              onKeyDown: event => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing || composing.current) return;
+                event.preventDefault(); event.stopPropagation();
+                if (!locked && path.trim()) return browse(path);
+              },
+              onChange: event => {
+                cancelScan();
+                setPath(event.target.value);
+                setStatus(previous => previous === 'signedOut' ? previous : listing ? 'ready' : 'idle');
+              } }),
+            h('button', { type: 'button', disabled: locked || !path.trim(), onClick: () => browse(path) }, t('pickerBrowse')))),
+        listing && path !== listing.current && h('p', null, t('pickerCurrent'), ' ', h('bdi', null, listing.current)),
+        h('ul', { className: 'rwc-picker-list', ref: list, tabIndex: -1, 'aria-label': t('pickerFolders'), 'aria-busy': status === 'loading' },
+          listing?.directories.map(entry => h('li', { key: entry.path },
+            h('button', { type: 'button', disabled: locked, title: entry.path, onClick: () => {
+              list.current?.focus({ preventScroll: true });
+              return browse(entry.path);
+            } }, entry.name)))),
+        note && h('p', { role: 'status' }, note),
+        status === 'failure' && h('p', { role: 'alert' }, t('pickerFailure')),
+        status === 'signedOut' && h('p', { role: 'alert' }, t('pickerSignedOut'), ' ', h('a', { href: '/__login' }, t('pickerLogin'))),
+        h('div', { className: 'rwc-picker-actions' },
+          h('button', { type: 'button', disabled: locked, onClick: cancel }, t('pickerCancel')),
+          h('button', { type: 'button', className: 'rwc-picker-select', disabled: !canSelect, onClick: select }, t('pickerSelect')))));
+    }
     function Page(props) {
       const language = props.useLanguage(snapshot => snapshot.active);
       const t = key => props.translate(key);
@@ -161,6 +320,15 @@ window.__ModuleLoader__.load({
           name: 'settings.section', id: 'local-remote-web-control', order: 30, label: () => translate('title'),
           inject: () => injected,
         }, Page));
+        if (remote) {
+          const picker = { hooks: { language }, translate };
+          ctx.slots.registerFactory({ name: directoryFactory, scope: 'root', inject: () => picker }, DirectoryFlow);
+          for (const name of directorySlots) {
+            // Use the same triggers and workspace adoption as the Desktop UI;
+            // just replace the native picker (priority 0) on the remote page.
+            ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -1, inject: () => picker }, DirectoryFlow));
+          }
+        }
       },
     };
   },

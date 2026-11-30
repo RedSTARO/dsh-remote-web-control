@@ -1,10 +1,10 @@
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { BlockList, isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { WebUiMux } from './webui-mux.mjs';
-import { readFile } from 'node:fs/promises';
 import { listRemoteDirectories } from './remote-directories.mjs';
 
 const LOGIN = (error = '') => `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>远程网页控制</title>
@@ -14,7 +14,21 @@ const LOGIN = (error = '') => `<!doctype html><html lang="zh-CN"><meta charset="
 const MAX_LOGIN_BODY = 4096;
 const COOKIE = 'dsh_remote_web';
 const SESSION_MS = 12 * 60 * 60 * 1000;
+const DISCOVERY_HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
 
+// These literal addresses are not reachable from another device as unicast routes.
+const nonRemoteAddresses = new BlockList();
+nonRemoteAddresses.addSubnet('0.0.0.0', 8);
+nonRemoteAddresses.addSubnet('127.0.0.0', 8);
+nonRemoteAddresses.addSubnet('169.254.0.0', 16);
+nonRemoteAddresses.addSubnet('224.0.0.0', 4);
+nonRemoteAddresses.addAddress('255.255.255.255');
+nonRemoteAddresses.addAddress('::', 'ipv6');
+nonRemoteAddresses.addAddress('::1', 'ipv6');
+nonRemoteAddresses.addSubnet('fe80::', 10, 'ipv6');
+nonRemoteAddresses.addSubnet('ff00::', 8, 'ipv6');
+
+export function isProbeKey(value) { return typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value); }
 function digest(value) { return createHash('sha256').update(String(value)).digest(); }
 function secret() { return randomBytes(32).toString('base64url'); }
 function cookieToken(header) {
@@ -27,13 +41,26 @@ function cookieToken(header) {
 function parseOrigin(value) {
   try { const url = new URL(value); return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : undefined; } catch { return undefined; }
 }
+function httpUrl(host, port) { return `http://${host.includes(':') ? `[${host}]` : host}:${port}`; }
+function remoteOrigin(value) {
+  const origin = parseOrigin(value);
+  if (!origin) return undefined;
+  const host = new URL(origin).hostname.replace(/^\[|\]$/gu, '');
+  const name = host.replace(/\.$/u, '');
+  if (name === 'localhost' || name.endsWith('.localhost')) return undefined;
+  const family = isIP(host);
+  return family && nonRemoteAddresses.check(host, family === 4 ? 'ipv4' : 'ipv6') ? undefined : origin;
+}
 
 /** Password-gated reverse proxy for the current Host. The authenticated user is this Host's owner. */
 export class WebUiGateway {
-  constructor({ adapter, host, port, publicUrl, password }) {
+  #probeKey;
+  constructor({ adapter, host, port, publicUrl, password, probeKey = randomBytes(32).toString('hex') }) {
+    if (!isProbeKey(probeKey)) throw new TypeError('Invalid RemoteDSH probe key');
     this.adapter = adapter; this.host = host; this.port = port;
     this.publicUrl = publicUrl; this.publicOrigin = publicUrl ? parseOrigin(publicUrl) : undefined;
     this.password = password ?? randomBytes(9).toString('base64url');
+    this.#probeKey = probeKey;
     this.sessions = new Map(); this.sockets = new Set(); this.tasks = new Set();
     this.mux = new WebUiMux({ adapter });
     this.server = createServer({ maxHeaderSize: 65536 }, (req, res) => {
@@ -71,7 +98,7 @@ export class WebUiGateway {
   }
   urls() {
     const urls = [];
-    const add = host => urls.push(`http://${host.includes(':') ? `[${host}]` : host}:${this.port}`);
+    const add = host => urls.push(httpUrl(host, this.port));
     if (this.publicUrl) urls.push(this.publicUrl);
     const wild4 = this.host === '0.0.0.0', wild6 = this.host === '::';
     // A wildcard IPv6 bind accepts IPv4 too unless the platform disables dual-stack.
@@ -88,6 +115,26 @@ export class WebUiGateway {
       }
     }
     return [...new Set(urls)];
+  }
+  connectionUrls(listInterfaces = networkInterfaces) {
+    const urls = new Set();
+    const add = value => { const origin = remoteOrigin(value); if (origin) urls.add(origin); };
+    if (this.publicOrigin) add(this.publicOrigin);
+    // Use the socket's normalized bind address; `::` is dual-stack by default.
+    const boundHost = this.server.address()?.address ?? this.host;
+    const wild4 = ['0.0.0.0', '::ffff:0.0.0.0', '::ffff:0:0'].includes(boundHost);
+    const wild6 = boundHost === '::';
+    if (!wild4 && !wild6) add(httpUrl(boundHost, this.port));
+    else {
+      for (const list of Object.values(listInterfaces())) {
+        for (const item of list ?? []) {
+          if (item.internal || item.address.includes('%')) continue;
+          const family = isIP(item.address);
+          if (family === 4 || (family === 6 && wild6)) add(httpUrl(item.address, this.port));
+        }
+      }
+    }
+    return [...urls];
   }
   get clients() { return this.sessions.size; }
   getSession(req) {
@@ -117,16 +164,33 @@ export class WebUiGateway {
     if (this.publicOrigin !== undefined && parsed === this.publicOrigin) return true;
     return parsed === `http://${req.headers.host ?? ''}` || parsed === `https://${req.headers.host ?? ''}`;
   }
-  setCookie(res) {
+  setCookie(req, res) {
     const token = secret();
     const timer = setTimeout(() => this.revokeSession(token), SESSION_MS);
     timer.unref();
     this.sessions.set(token, { expires: Date.now() + SESSION_MS, timer, sockets: new Set() });
-    const secure = this.publicOrigin?.startsWith('https:') || res.req?.headers['x-forwarded-proto'] === 'https';
+    // Keep direct HTTP sign-in usable even when the same listener is behind a public HTTPS proxy.
+    const secure = req.headers['x-forwarded-proto'] === 'https'
+      || (this.publicOrigin?.startsWith('https:') && parseOrigin(`https://${req.headers.host ?? ''}`) === this.publicOrigin);
     res.setHeader('set-cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${String(SESSION_MS / 1000)}${secure ? '; Secure' : ''}`);
   }
   async handle(req, res) {
     const url = new URL(req.url ?? '/', 'http://remote.invalid');
+    if (url.pathname === '/__remote-dsh/probe') {
+      if (req.method !== 'HEAD') { res.writeHead(405, { ...DISCOVERY_HEADERS, allow: 'HEAD' }); res.end(); return; }
+      const nonce = req.headers['x-remotedsh-nonce'];
+      if (typeof nonce !== 'string' || !/^[0-9a-f]{32}$/u.test(nonce)) { res.writeHead(400, DISCOVERY_HEADERS); res.end(); return; }
+      const proof = createHmac('sha256', Buffer.from(this.#probeKey, 'ascii')).update(`remotedsh-probe-v1:${nonce}`, 'ascii').digest('hex');
+      res.writeHead(204, { ...DISCOVERY_HEADERS, 'x-remotedsh-proof': proof }); res.end(); return;
+    }
+    if (url.pathname === '/__remote-dsh/connections') {
+      if (req.method !== 'GET') { res.writeHead(405, { ...DISCOVERY_HEADERS, allow: 'GET' }); res.end(); return; }
+      // Never accept the legacy ?token= sign-in flow on this route.
+      if (!this.getSession(req)) { res.writeHead(401, DISCOVERY_HEADERS); res.end(); return; }
+      const manifest = { version: 1, probeKey: this.#probeKey, urls: this.connectionUrls() };
+      res.writeHead(200, { ...DISCOVERY_HEADERS, 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(manifest)); return;
+    }
     if (url.pathname === '/__login') {
       if (req.method === 'GET' || req.method === 'HEAD') {
         const loggedIn = Boolean(this.getSession(req));
@@ -143,7 +207,7 @@ export class WebUiGateway {
         res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(LOGIN('口令错误，请回到 Desktop 查看当前口令。')); return;
       }
-      this.setCookie(res); res.writeHead(303, { location: '/', 'cache-control': 'no-store' }); res.end(); return;
+      this.setCookie(req, res); res.writeHead(303, { location: '/', 'cache-control': 'no-store' }); res.end(); return;
     }
     if (url.pathname === '/__logout') {
       this.revokeSession(cookieToken(req.headers.cookie));
@@ -156,7 +220,7 @@ export class WebUiGateway {
       if (token !== null && (req.method === 'GET' || req.method === 'HEAD') && timingSafeEqual(digest(token), digest(this.password))) {
         const rest = new URLSearchParams(url.searchParams); rest.delete('token');
         const query = rest.toString();
-        this.setCookie(res);
+        this.setCookie(req, res);
         res.writeHead(303, { location: url.pathname + (query ? `?${query}` : ''), 'cache-control': 'no-store' }); res.end(); return;
       }
       if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/' || url.pathname === '/index.html')) {
@@ -165,14 +229,14 @@ export class WebUiGateway {
       res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' }); res.end('unauthorized'); return;
     }
     if (req.method === 'POST' && !this.originAllowed(req)) { res.writeHead(403); res.end('cross-origin'); return; }
-    if (url.pathname === '/__remote-directories' || url.pathname === '/__remote-picker.js') {
+    // A stale browser client must not open the Host's native dialog either.
+    if (url.pathname === '/api/directoryPicker/pick') {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end('Use the workspace directory browser instead of the host-native picker.'); return;
+    }
+    if (url.pathname === '/__remote-directories') {
       if (req.method !== 'GET') { res.writeHead(405, { allow: 'GET' }); res.end(); return; }
-      const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
-      if (url.pathname === '/__remote-picker.js') {
-        const script = await readFile(new URL('./remote-picker.js', import.meta.url));
-        res.writeHead(200, { ...headers, 'content-type': 'text/javascript; charset=utf-8' }); res.end(script); return;
-      }
-      headers['content-type'] = 'application/json; charset=utf-8';
+      const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-type': 'application/json; charset=utf-8' };
       try {
         const directories = await listRemoteDirectories(url.searchParams.get('path') ?? undefined);
         res.writeHead(200, headers); res.end(JSON.stringify(directories));
@@ -189,13 +253,8 @@ export class WebUiGateway {
     if (!['GET', 'HEAD'].includes(req.method)) { res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return; }
     const request = new Request(new URL(url.pathname + url.search, 'http://remote.invalid'), { method: req.method, headers: this.forwardHeaders(req) });
     const response = await this.adapter.readResource(request, this.getPeer(session));
-    const type = response.headers.get('content-type') ?? '';
-    if (type.includes('text/html')) {
-      const text = await response.text();
-      const html = text.replace(/<head(?:\s[^>]*)?>/iu, head => `${head}<script>window.__DSH_REMOTE_WEB__=true;</script><script src="/__remote-picker.js"></script>`);
-      res.writeHead(response.status, { 'content-type': type, 'cache-control': 'no-store' }); res.end(html); return;
-    }
     this.copyHeaders(res, response);
+    if (response.headers.get('content-type')?.includes('text/html')) res.setHeader('cache-control', 'no-store');
     res.writeHead(response.status);
     if (req.method === 'HEAD' || response.body === null) { res.end(); return; }
     await this.pipe(response.body, res);
