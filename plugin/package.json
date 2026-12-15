@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-remote-web-control",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "Serve this Desktop's Web UI to a browser through an optional password-protected listener",

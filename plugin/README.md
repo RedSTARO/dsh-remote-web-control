@@ -13,9 +13,10 @@ Choose the **`plugin` subdirectory** (not the repository root) in Desktop's Plug
 ## Use
 
 1. Settings → Remote web control.
-2. Keep the default bind `::` (IPv4 and IPv6) and port `3081`, or use `0.0.0.0` for IPv4 only, then start.
+2. Keep the default bind `::` (IPv4 and IPv6) and port `3081`, or use `0.0.0.0` for IPv4 only, then start. Port `0` picks an available port at each start; use a fixed port for a reverse proxy.
 3. Copy the shown password and open one of the listed URLs (for example `http://192.168.1.10:3081`).
 
+- After signing in at a remote URL, go to **Settings → Remote web control** to change and save settings for the next start. This does not restart the listener, change the password in use, or disconnect clients. Start and Stop remain on the host UI.
 - After signing in at a remote URL, use **Add workspace**. With Remote environments installed, the home workspace menu calls it **Add host workspace**. Browse folders in the page or enter an absolute host path (for example, `D:\Projects` for another drive), then select the folder. This selects a folder on the host running DSH, not this device or an SSH/WSL environment. The Desktop app still uses its native picker.
 - On Windows, while the listener is active the Host is prevented from automatic idle sleep. The display setting is checked by default: about three seconds after remote access starts, the host display turns off (host input turns it back on, and it is not turned off again until the listener restarts). Uncheck it to keep the host display on instead; this also overrides the Windows display idle timeout. Either way the Host stays awake, and stopping releases the sleep request without changing the power plan. Manual sleep, hibernation, shutdown, and lid actions can still interrupt access.
 

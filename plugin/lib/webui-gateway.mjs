@@ -6,6 +6,7 @@ import { BlockList, isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { WebUiMux } from './webui-mux.mjs';
 import { listRemoteDirectories } from './remote-directories.mjs';
+import { CONTROL_PATH, ControlError, handleControl } from './control-route.mjs';
 
 const LOGIN = (error = '') => `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>远程网页控制</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px system-ui;background:#0f1115;color:#e6e8ee}form{width:min(360px,86vw);display:grid;gap:14px;background:#171a21;padding:28px;border-radius:16px;border:1px solid #2a2f3a}h1{font-size:20px;margin:0}p{margin:0;color:#9aa1b2;font-size:14px}input,button{font:inherit;padding:10px 12px;border-radius:9px;border:1px solid #333a48;background:#0f1115;color:inherit}button{background:#3b6cf6;border-color:#3b6cf6;cursor:pointer}.err{color:#ff6b6b;font-size:13px}</style>
@@ -55,9 +56,10 @@ function remoteOrigin(value) {
 /** Password-gated reverse proxy for the current Host. The authenticated user is this Host's owner. */
 export class WebUiGateway {
   #probeKey;
-  constructor({ adapter, host, port, publicUrl, password, probeKey = randomBytes(32).toString('hex') }) {
+  constructor({ adapter, host, port, publicUrl, password, control, probeKey = randomBytes(32).toString('hex') }) {
     if (!isProbeKey(probeKey)) throw new TypeError('Invalid RemoteDSH probe key');
     this.adapter = adapter; this.host = host; this.port = port;
+    this.control = control;
     this.publicUrl = publicUrl; this.publicOrigin = publicUrl ? parseOrigin(publicUrl) : undefined;
     this.password = password ?? randomBytes(9).toString('base64url');
     this.#probeKey = probeKey;
@@ -212,6 +214,15 @@ export class WebUiGateway {
     if (url.pathname === '/__logout') {
       this.revokeSession(cookieToken(req.headers.cookie));
       res.writeHead(303, { location: '/__login', 'set-cookie': `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0` }); res.end(); return;
+    }
+    if (url.pathname === CONTROL_PATH && this.control) {
+      const session = this.getSession(req);
+      const admit = () => {
+        if (!session || this.getSession(req) !== session) throw new ControlError(401, 'unauthorized');
+        if (!this.originAllowed(req)) throw new ControlError(403, 'cross-origin');
+      };
+      // This route is not forwarded to the Host's local-only start/stop handler.
+      return handleControl(req, res, body => this.control(body, admit), admit);
     }
     const session = this.getSession(req);
     if (!session) {

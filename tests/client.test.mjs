@@ -179,12 +179,56 @@ test('a returned error status is visible verbatim and permits retry', async t =>
   assert.equal(f.button('开启远程 WebUI').props.disabled, false);
 });
 
-test('remote pages do not fetch management, show no controls, and stay localized', async t => {
-  const f = await fixture(t, { remote: true, respond() { assert.fail('remote page must not fetch'); } });
-  assert.equal(f.calls.length, 0); assert.match(f.text(), /这是远程页面，请在原 Desktop 设置管理入口/u);
-  assert.equal(f.root.root.findAllByType('button').length, 0); assert.equal(f.root.root.findAllByType('input').length, 0);
-  await assert.rejects(f.injected.invoke({ action: 'start' }), /original Desktop/u);
-  await f.language('en'); assert.match(f.text(), /This is a remote page/u); assert.equal(f.calls.length, 0);
+test('remote settings show the live listener but edit and save the next start without start/stop controls', async t => {
+  const initial = { ...active, settings: { host: '::1', port: 4098, publicUrl: '', turnOffDisplay: true } };
+  let current = initial;
+  const f = await fixture(t, { remote: true, respond(request) {
+    if (request.action === 'save') {
+      const { host, port, publicUrl, turnOffDisplay, autoStart } = request;
+      current = { ...active, settings: { host, port, publicUrl, turnOffDisplay }, autoStart, hasCustomPassword: true };
+    }
+    return current;
+  } });
+  assert.deepEqual(f.calls.map(call => call.request), [{ action: 'status' }]);
+  assert.match(f.text(), /当前监听地址/u);
+  assert.equal(f.root.root.findByType('bdi').children[0], '0.0.0.0:3081');
+  assert.match(f.text(), /下次开启时使用的设置/u);
+  assert.match(f.text(), /保存不会中断当前连接/u);
+  assert.doesNotMatch(f.text(), /请在原 Desktop/u);
+  assert.equal(f.button('开启远程 WebUI'), undefined);
+  assert.equal(f.button('停止远程 WebUI'), undefined);
+  assert.equal(f.checkbox('端口').props.value, '4098');
+  await f.input('端口', '4099');
+  await f.input('公网 URL（可选，仅 HTTP(S) 独占 origin）', 'https://remote.example.test');
+  await f.input('自定义口令（至少 12 个字符）', 'test-only-password');
+  await act(async () => { f.checkbox('DSH 启动时自动开启').props.onChange({ target: { checked: true } }); });
+  await act(async () => { f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）').props.onChange({ target: { checked: false } }); });
+  await f.click('保存设置');
+  assert.deepEqual(f.calls[1].request, { action: 'save', host: '::1', port: 4099, publicUrl: 'https://remote.example.test', autoStart: true, turnOffDisplay: false, clearPassword: false, password: 'test-only-password' });
+  for (const call of f.calls) assert.equal(call.url, '/remote-web-control/control');
+  assert.match(f.text(), /设置已保存/u);
+  assert.doesNotMatch(f.text(), /test-only-password/u);
+  assert.equal(f.root.root.findAllByType('a').length, 0, 'the remote page does not offer links to the Host’s loopback');
+  await f.language('en'); assert.match(f.text(), /Settings saved/u);
+  await f.input('Port', '0');
+  assert.doesNotMatch(f.text(), /Settings saved/u);
+  await f.click('Refresh status');
+  assert.equal(f.checkbox('Port').props.value, '0', 'refreshing status preserves a pending edit');
+  assert.equal(f.checkbox('Start automatically when DSH starts').props.checked, true);
+  await f.click('Save settings');
+  assert.equal(f.calls.at(-1).request.port, 0, 'a dynamic port is valid in the settings form');
+});
+
+test('a remote settings request returning 401 disables edits and links to sign in again', async t => {
+  const f = await fixture(t, { remote: true, respond: request => request.action === 'save' ? { ok: false, status: 401 } : active });
+  await f.input('自定义口令（至少 12 个字符）', 'test-only-password');
+  await f.click('保存设置');
+  assert.match(f.text(), /远程登录已过期/u);
+  assert.doesNotMatch(f.text(), /设置已保存|test-only-password/u);
+  assert.equal(f.root.root.findByType('a').props.href, '/__login');
+  assert.equal(f.button('保存设置'), undefined);
+  assert.equal(f.root.root.findAllByType('input').length, 0);
+  assert.equal(f.button('刷新状态').props.disabled, false);
 });
 
 test('all three remote Add workspace slots open the same browser picker and report one path per open', async t => {
@@ -213,7 +257,7 @@ test('all three remote Add workspace slots open the same browser picker and repo
     assert.equal(picker.view.toJSON(), null);
   }
   assert.deepEqual(f.scans.map(scan => scan.path), [null, folder, null, folder, null, folder]);
-  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.calls.map(call => call.request), [{ action: 'status' }]);
 });
 
 test('typed host paths recover from failure and work across drives; Escape cancels without adopting', async t => {
@@ -298,8 +342,8 @@ test('a saved display-off preference is restored from status', async t => {
 
 test('invalid ports never dispatch start and backend public-origin errors are shown unchanged', async t => {
   const f = await fixture(t, { respond: request => request.action === 'start' ? { ok: false, status: 400, body: { error: 'publicUrl must be an HTTP(S) origin without a path' } } : disabled });
-  await f.input('端口', '0'); await f.click('开启远程 WebUI'); assert.equal(f.calls.length, 1);
-  assert.match(f.text(), /1–65535/u);
+  await f.input('端口', '65536'); await f.click('开启远程 WebUI'); assert.equal(f.calls.length, 1);
+  assert.match(f.text(), /0–65535/u);
   await f.input('端口', '3081'); await f.input('公网 URL（可选，仅 HTTP(S) 独占 origin）', 'https://example.com/path');
   await f.click('开启远程 WebUI');
   assert.match(f.text(), /publicUrl must be an HTTP\(S\) origin without a path/u);

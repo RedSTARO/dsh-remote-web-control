@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isProbeKey, WebUiGateway } from './webui-gateway.mjs';
 import { createWindowsPower } from './windows-power.mjs';
+import { ControlError } from './control-route.mjs';
 
 export const ACCESS_KEY = 'local-remote-web-control/access';
 export const INSTANCE_KEY = 'local-remote-web-control/instance';
@@ -64,8 +65,8 @@ export class WebUiController {
       try {
         const record = await this.credentials.readRecord(ACCESS_KEY);
         if (record?.kind !== 'grant') return;
+        this.config = settings(record.payload, this.config);
         this.saved = record.payload;
-        this.config = settings(this.saved, this.config);
         if (this.saved.autoStart === true) {
           validatePassword(this.saved.password);
           await this.start({});
@@ -80,8 +81,10 @@ export class WebUiController {
       state: this.state,
       host: this.gateway?.host ?? this.config.host,
       port: this.gateway?.port ?? this.config.port,
-      publicUrl: this.config.publicUrl,
-      turnOffDisplay: this.config.turnOffDisplay !== false,
+      publicUrl: this.gateway?.publicUrl ?? this.config.publicUrl,
+      turnOffDisplay: this.gateway ? this.activeTurnOffDisplay : this.config.turnOffDisplay !== false,
+      // The form edits the next start, not the address/password in use now.
+      settings: { host: this.config.host, port: this.config.port, publicUrl: this.config.publicUrl, turnOffDisplay: this.config.turnOffDisplay !== false },
       autoStart: this.saved?.autoStart === true,
       hasCustomPassword: Boolean(this.saved?.password),
       urls: this.gateway?.urls() ?? [],
@@ -90,9 +93,12 @@ export class WebUiController {
       ...(password === undefined ? {} : { password }),
     };
   }
-  invoke(request) {
+  invoke(request, admitRemote) {
     return this.run(async () => {
+      // Check the session again here in case it expired or was revoked while queued.
+      admitRemote?.();
       if (this.disposed || !request || typeof request !== 'object' || Array.isArray(request)) throw new Error('invalid-request');
+      if (admitRemote && request.action !== 'status' && request.action !== 'save') throw new ControlError(403, 'host-only');
       switch (request.action) {
         case 'status': return this.snapshot();
         case 'save': return this.save(request);
@@ -103,27 +109,31 @@ export class WebUiController {
     });
   }
   async save(request) {
-    if (this.gateway) throw new Error('请先停止远程 WebUI');
-    const next = settings(request, this.saved ?? this.config);
-    const password = request.clearPassword === true ? '' : (request.password || this.saved?.password || '');
+    const next = settings(request, this.config);
+    const { password: enteredPassword = '' } = request;
+    const password = request.clearPassword === true ? '' : enteredPassword === '' ? this.saved?.password ?? '' : enteredPassword;
     if (password !== '') validatePassword(password);
-    const autoStart = request.autoStart === true;
+    const autoStart = request.autoStart ?? (this.saved?.autoStart === true);
+    if (typeof autoStart !== 'boolean') throw new Error('自动开启设置必须是布尔值');
     if (autoStart && !password) throw new Error('自动开启需要先设置自定义口令');
     const payload = { ...next, autoStart, password };
     await this.credentials.modifyRecord(ACCESS_KEY, async () => ({ kind: 'grant', payload }));
-    this.saved = payload; this.config = next; this.error = undefined; this.state = 'disabled';
+    this.saved = payload; this.config = next;
+    if (!this.gateway) { this.error = undefined; this.state = 'disabled'; }
     return this.snapshot();
   }
   async start(request) {
     if (this.gateway) throw new Error('already-running');
-    const next = settings(request, this.saved ?? this.config);
+    const next = settings(request, this.config);
     const password = request.password || this.saved?.password;
     if (password !== undefined && password !== '') validatePassword(password);
     this.state = 'starting'; this.error = undefined;
     let gateway;
     try {
       const probeKey = await loadProbeKey(this.credentials);
-      gateway = new WebUiGateway({ adapter: this.adapter, ...next, password: password || undefined, probeKey });
+      gateway = new WebUiGateway({ adapter: this.adapter, ...next, password: password || undefined, probeKey,
+        control: (body, admitRemote) => this.invoke(body, admitRemote),
+      });
       await gateway.listen();
     } catch (error) {
       try { await gateway?.close(); } catch { /* The listener never started. */ }
@@ -131,7 +141,8 @@ export class WebUiController {
       throw new Error(this.error);
     }
     this.gateway = gateway; this.state = 'active';
-    this.config = { ...next, port: next.port || this.config.port };
+    this.activeTurnOffDisplay = next.turnOffDisplay;
+    if (!this.saved) this.config = next;
     if (!this.disposed) this.power.start({ turnOffDisplay: next.turnOffDisplay });
     return this.snapshot(password ? undefined : gateway.password);
   }

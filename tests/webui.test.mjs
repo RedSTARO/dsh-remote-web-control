@@ -3,28 +3,64 @@ import assert from 'node:assert/strict';
 import { EventEmitter, on, once } from 'node:events';
 import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { hostFixture, prompt, rpcRequest } from './host-fixture.mjs';
 import { createWebUiAdapter } from '../plugin/lib/webui-adapter.mjs';
+import { WebUiController } from '../plugin/lib/webui-controller.mjs';
 import { WebUiGateway } from '../plugin/lib/webui-gateway.mjs';
 import * as Plugin from '../plugin/index.js';
 
-function control(origin) {
-  return async body => {
-    const response = await fetch(`${origin}/remote-web-control/control`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' }, body: JSON.stringify(body) });
-    return { status: response.status, body: await response.json() };
-  };
+const CONTROL_PATH = '/remote-web-control/control';
+const CONTROL_HEADERS = { 'content-type': 'application/json', 'x-dsh-remote-control': '1' };
+const LOOPBACK_SETTINGS = { host: '127.0.0.1', port: 0, publicUrl: '', turnOffDisplay: false };
+
+async function mountControl(f, settings = {}) {
+  const scope = f.ctx.plugin(Plugin, { ...LOOPBACK_SETTINGS, ...settings });
+  await scope;
+  if (scope.error) throw scope.error;
+  return scope;
 }
 
-test('saved custom password enables startup after remount without exposing it', { timeout: 20000 }, async t => {
+function requestControl(origin, body, headers = CONTROL_HEADERS) {
+  return request(origin, CONTROL_PATH, headers, {
+    method: 'POST', body: JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(5000),
+  });
+}
+
+async function readControl(response) {
+  assert.match(response.headers.get('content-type') ?? '', /^application\/json(?:;|$)/u);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  return { status: response.status, body: await response.json() };
+}
+
+function control(origin, headers = {}) {
+  return async body => readControl(await requestControl(origin, body, { ...CONTROL_HEADERS, ...headers }));
+}
+
+async function assertControlDenied(pendingResponse, status) {
+  const response = await pendingResponse;
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get('location'), null);
+  assert.equal(response.headers.get('set-cookie'), null);
+  const { body } = await readControl(response);
+  assert.equal(typeof body.error, 'string');
+  return body;
+}
+
+function assertControlSnapshot(response, expected, passwords) {
+  assert.equal(response.status, 200);
+  const { state, host, port, publicUrl, turnOffDisplay, settings, urls, autoStart, hasCustomPassword } = response.body;
+  assert.deepEqual({ state, live: { host, port, publicUrl, turnOffDisplay }, settings, urls, autoStart, hasCustomPassword }, expected);
+  assert.equal(Object.hasOwn(response.body, 'password'), false);
+  const json = JSON.stringify(response.body);
+  for (const password of passwords) assert.ok(!json.includes(password), 'control response must not include a password');
+}
+
+test('Desktop saves auto-start across remount and can edit settings while active', { timeout: 20000 }, async t => {
   const f = await hostFixture(t);
-  const mount = async () => {
-    const scope = f.ctx.plugin(Plugin, { host: '127.0.0.1', port: 0, turnOffDisplay: false });
-    await scope;
-    return scope;
-  };
   const send = control(f.origin);
-  const first = await mount();
+  const first = await mountControl(f);
   const password = '测试-unique + password';
   assert.equal((await send({ action: 'save', autoStart: true })).status, 400);
   const saved = await send({ action: 'save', autoStart: true, password, turnOffDisplay: false });
@@ -33,20 +69,25 @@ test('saved custom password enables startup after remount without exposing it', 
   assert.equal(saved.body.state, 'disabled');
   assert.equal(saved.body.turnOffDisplay, false);
   await first.dispose();
-  const second = await mount();
+  const second = await mountControl(f);
   const { body } = await send({ action: 'status' });
   assert.equal(body.autoStart, true);
   assert.equal(body.hasCustomPassword, true);
   assert.equal(body.state, 'active');
   assert.equal(body.turnOffDisplay, false);
   assert.equal(body.password, undefined);
-  const login = await request(body.urls[0], '/__login', {}, { method: 'POST', body: new URLSearchParams({ password }), redirect: 'manual' });
-  assert.equal(login.status, 303);
-  assert.ok(cookieOf(login));
+  const [origin] = body.urls;
+  const cookie = await signIn(origin, password);
+  const live = { ...LOOPBACK_SETTINGS, port: Number(new URL(origin).port) };
+  // Check a different bind address and fixed port without actually binding them.
+  const pending = { host: '::1', port: live.port === 65535 ? 65534 : 65535, publicUrl: 'https://desktop-next.example.invalid', turnOffDisplay: true };
+  const expected = { state: 'active', live, settings: pending, urls: [origin], autoStart: true, hasCustomPassword: true };
+  assertControlSnapshot(await send({ action: 'save', ...pending, autoStart: true }), expected, [password]);
+  assertControlSnapshot(await control(origin, { cookie, origin })({ action: 'status' }), expected, [password]);
   await send({ action: 'stop' });
   assert.equal((await send({ action: 'save', autoStart: false, clearPassword: true })).body.hasCustomPassword, false);
   await second.dispose();
-  await mount();
+  await mountControl(f);
   assert.equal((await send({ action: 'status' })).body.state, 'disabled');
 });
 
@@ -58,15 +99,181 @@ function cookieOf(response) {
   return response.headers.get('set-cookie')?.split(';')[0];
 }
 
+function login(origin, password) {
+  return request(origin, '/__login', {}, { method: 'POST', body: new URLSearchParams({ password }), redirect: 'manual' });
+}
+
+async function signIn(origin, password) {
+  const response = await login(origin, password);
+  await response.text();
+  assert.equal(response.status, 303);
+  const cookie = cookieOf(response);
+  assert.ok(cookie);
+  return cookie;
+}
+
+test('remote settings control checks login, origin, method, and the control header', { timeout: 20000 }, async t => {
+  const f = await hostFixture(t);
+  await mountControl(f);
+  const send = control(f.origin);
+  const started = await send({ action: 'start' });
+  assert.equal(started.status, 200);
+  const [origin] = started.body.urls;
+  const status = { action: 'status' };
+  const save = { action: 'save', publicUrl: 'https://blocked.example.invalid' };
+
+  await assertControlDenied(requestControl(origin, status), 401);
+  await assertControlDenied(requestControl(origin, save), 401);
+  await assertControlDenied(requestControl(origin, status, { ...CONTROL_HEADERS, cookie: 'dsh_remote_web=invalid' }), 401);
+  await assertControlDenied(request(origin, `${CONTROL_PATH}?${new URLSearchParams({ token: started.body.password })}`, {}, { redirect: 'manual' }), 401);
+
+  const cookie = await signIn(origin, started.body.password);
+  const signedIn = { ...CONTROL_HEADERS, cookie, origin };
+  await assertControlDenied(requestControl(origin, save, { ...signedIn, origin: 'https://cross-origin.example.invalid' }), 403);
+  await assertControlDenied(requestControl(origin, save, { cookie, origin, 'content-type': 'application/json' }), 403);
+  await assertControlDenied(requestControl(origin, save, { ...signedIn, 'x-dsh-remote-control': '0' }), 403);
+  await assertControlDenied(requestControl(origin, { action: 'start' }, signedIn), 403);
+  await assertControlDenied(requestControl(origin, { action: 'stop' }, signedIn), 403);
+  await assertControlDenied(request(origin, CONTROL_PATH, signedIn, { redirect: 'manual' }), 405);
+
+  const secret = 'test-pass';
+  // Node's parser can include part of malformed JSON in its error message.
+  const malformed = await assertControlDenied(request(origin, CONTROL_PATH, signedIn, {
+    method: 'POST', body: `{"action":"save","password":${secret}}`, redirect: 'manual',
+  }), 400);
+  assert.ok(!JSON.stringify(malformed).includes(secret), 'invalid JSON must not echo its contents');
+  await assertControlDenied(requestControl(origin, { ...save, padding: 'a'.repeat(64 * 1024) }, signedIn), 413);
+
+  assertControlSnapshot(await control(origin, { cookie, origin })(status), {
+    state: 'active', live: { ...LOOPBACK_SETTINGS, port: Number(new URL(origin).port) }, settings: LOOPBACK_SETTINGS,
+    urls: [origin], autoStart: false, hasCustomPassword: false,
+  }, [started.body.password]);
+  const logout = await request(origin, '/__logout', { cookie }, { redirect: 'manual' });
+  assert.equal(logout.status, 303);
+  await logout.text();
+  await assertControlDenied(requestControl(origin, save, signedIn), 401);
+  assert.deepEqual((await send(status)).body.settings, LOOPBACK_SETTINGS);
+});
+
+test('signed-in remote edits apply at the next start without changing the live listener or login', { timeout: 20000 }, async t => {
+  const f = await hostFixture(t);
+  const initial = { ...LOOPBACK_SETTINGS, publicUrl: 'https://current.example.invalid' };
+  const first = await mountControl(f, initial);
+  const desktop = control(f.origin);
+  const started = await desktop({ action: 'start' });
+  assert.equal(started.status, 200);
+  const oldPassword = started.body.password;
+  assert.match(oldPassword, /^[A-Za-z0-9_-]{12}$/u);
+  const origin = started.body.urls.find(url => url.startsWith('http://127.0.0.1:'));
+  assert.ok(origin);
+  const cookie = await signIn(origin, oldPassword);
+  const remote = control(origin, { cookie, origin });
+  const status = { action: 'status' };
+  const live = { ...initial, port: Number(new URL(origin).port) };
+  const liveSnapshot = { state: 'active', live, urls: [initial.publicUrl, origin], settings: initial, autoStart: false, hasCustomPassword: false };
+  const newPassword = '下一次 unique + password';
+  const passwords = [oldPassword, newPassword];
+  assertControlSnapshot(await remote(status), liveSnapshot, passwords);
+
+  const ws = new WebSocket(origin.replace('http:', 'ws:') + '/api/remote.mux', { headers: { cookie, origin } });
+  t.after(() => ws.terminate());
+  await once(ws, 'open', { signal: t.signal });
+  const pending = { ...LOOPBACK_SETTINGS, publicUrl: 'https://next.example.invalid', turnOffDisplay: true };
+  const savedSnapshot = { ...liveSnapshot, settings: pending, autoStart: true, hasCustomPassword: true };
+  assertControlSnapshot(await remote({ action: 'save', ...pending, autoStart: true, password: newPassword }), savedSnapshot, passwords);
+  assertControlSnapshot(await remote(status), savedSnapshot, passwords);
+  assertControlSnapshot(await desktop(status), savedSnapshot, passwords);
+  // Saving a new public URL must not change the Origin checks of existing logins.
+  assertControlSnapshot(await control(origin, { cookie, origin: initial.publicUrl })(status), savedSnapshot, passwords);
+  await assertControlDenied(requestControl(origin, status, { ...CONTROL_HEADERS, cookie, origin: pending.publicUrl }), 403);
+
+  const pong = once(ws, 'pong', { signal: AbortSignal.timeout(3000) });
+  ws.ping('still here');
+  assert.deepEqual(await pong, [Buffer.from('still here')]);
+  const denied = await login(origin, newPassword);
+  assert.equal(denied.status, 401, 'the saved password is not live yet');
+  await denied.text();
+  await signIn(origin, oldPassword);
+
+  const closed = once(ws, 'close', { signal: AbortSignal.timeout(3000) });
+  const [stopped] = await Promise.all([desktop({ action: 'stop' }), closed]);
+  assertControlSnapshot(stopped, { ...savedSnapshot, state: 'disabled', live: pending, urls: [] }, passwords);
+  await first.dispose();
+  await mountControl(f, initial);
+  const restarted = await desktop(status);
+  assert.equal(restarted.status, 200);
+  const newOrigin = restarted.body.urls.find(url => url.startsWith('http://127.0.0.1:'));
+  assert.ok(newOrigin);
+  const restartedSnapshot = { ...savedSnapshot, live: { ...pending, port: Number(new URL(newOrigin).port) }, urls: [pending.publicUrl, newOrigin] };
+  assertControlSnapshot(restarted, restartedSnapshot, passwords);
+  await assertControlDenied(requestControl(newOrigin, status, { ...CONTROL_HEADERS, cookie, origin: newOrigin }), 401);
+  const oldLogin = await login(newOrigin, oldPassword);
+  assert.equal(oldLogin.status, 401);
+  await oldLogin.text();
+  const newCookie = await signIn(newOrigin, newPassword);
+  assertControlSnapshot(await control(newOrigin, { cookie: newCookie, origin: pending.publicUrl })(status), restartedSnapshot, passwords);
+  await assertControlDenied(requestControl(newOrigin, status, { ...CONTROL_HEADERS, cookie: newCookie, origin: initial.publicUrl }), 403);
+  assert.deepEqual(f.failures, []);
+});
+
+test('Desktop stop closes a queued remote save without applying it', { timeout: 15000 }, async t => {
+  const f = await hostFixture(t);
+  await mountControl(f);
+  const desktop = control(f.origin);
+  const started = await desktop({ action: 'start' });
+  assert.equal(started.status, 200);
+  const [origin] = started.body.urls;
+  const cookie = await signIn(origin, started.body.password);
+
+  // Pause stop just before it revokes the sessions and closes their sockets.
+  const closing = Promise.withResolvers();
+  const allowClose = Promise.withResolvers();
+  const close = WebUiGateway.prototype.close;
+  t.mock.method(WebUiGateway.prototype, 'close', async function () {
+    closing.resolve();
+    await allowClose.promise;
+    return close.call(this);
+  });
+  const queued = Promise.withResolvers();
+  const allowTeardown = Promise.withResolvers();
+  const invoke = WebUiController.prototype.invoke;
+  t.mock.method(WebUiController.prototype, 'invoke', function (body, admit) {
+    const result = invoke.call(this, body, admit);
+    if (!admit || body.action !== 'save') return result;
+    queued.resolve();
+    // Let fixture disposal unwind even if close regresses and waits on this handler.
+    return Promise.race([result, allowTeardown.promise]);
+  });
+  const timer = new AbortController();
+  const timedOut = delay(3500, undefined, { signal: timer.signal }).then(() => assert.fail('Stop or remote save did not settle'));
+  try {
+    const [stopped] = await Promise.race([timedOut, Promise.all([
+      desktop({ action: 'stop' }),
+      closing.promise.then(() => {
+        if (timer.signal.aborted) return;
+        const save = requestControl(origin, { action: 'save', publicUrl: 'https://discarded.example.invalid' }, { ...CONTROL_HEADERS, cookie, origin });
+        return Promise.all([assert.rejects(save, TypeError), queued.promise.then(allowClose.resolve)]);
+      }),
+    ])]);
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.body.state, 'disabled');
+  } finally {
+    timer.abort();
+    allowClose.resolve();
+    allowTeardown.resolve();
+  }
+  const status = await desktop({ action: 'status' });
+  assert.equal(status.status, 200);
+  assert.deepEqual(status.body.settings, LOOPBACK_SETTINGS);
+});
+
 test('the real Host GUI is served through a password listener and stays closed until started', { timeout: 20000 }, async t => {
   const f = await hostFixture(t);
-  const scope = f.ctx.plugin(Plugin, { host: '127.0.0.1', port: 0, publicUrl: '', turnOffDisplay: false });
-  await scope;
-  t.after(async () => { await scope.dispose(); });
+  await mountControl(f);
   const send = control(f.origin);
   assert.equal((await send({ action: 'status' })).body.state, 'disabled');
-  assert.equal((await request(f.origin, '/remote-web-control/control')).status, 405);
-  assert.equal((await request(f.origin, '/remote-web-control/control', {}, { method: 'POST', body: '{}' })).status, 403);
+  await assertControlDenied(request(f.origin, CONTROL_PATH), 405);
+  await assertControlDenied(requestControl(f.origin, {}, {}), 403);
 
   const started = await send({ action: 'start', host: '127.0.0.1', port: 0, publicUrl: '' });
   assert.equal(started.status, 200);
@@ -114,9 +321,6 @@ test('the real Host GUI is served through a password listener and stays closed u
   const nativePick = await request(origin, '/api/directoryPicker/pick', { cookie }, { method: 'POST' });
   assert.equal(nativePick.status, 403);
   assert.match(await nativePick.text(), /host-native picker/u);
-  assert.equal((await request(origin, '/remote-web-control/control', { cookie })).status, 404);
-  assert.equal((await request(origin, '/remote-web-control/control', { cookie }, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' }, body: '{"action":"stop"}' })).status, 405);
-
   const events = await request(origin, '/plugins/events', { cookie });
   assert.equal(events.status, 200); assert.match(events.headers.get('content-type'), /text\/event-stream/u);
   const first = await events.body.getReader().read();
