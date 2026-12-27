@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createWindowsPower } from '../plugin/lib/windows-power.mjs';
 import { WebUiController } from '../plugin/lib/webui-controller.mjs';
+import { testTls } from './test-tls.mjs';
 
 class Child extends EventEmitter {
   stdin = Object.assign(new EventEmitter(), { end: () => { this.ends += 1; } });
@@ -72,8 +73,8 @@ test('the saved display preference is validated, persisted, and applied to the p
   const starts = [];
   const config = { host: '127.0.0.1', port: 0, publicUrl: '' };
   const power = () => ({ start: options => starts.push(options), stop() {} });
-  const controller = new WebUiController({ adapter: { dispose() {} }, config, credentials, power: power() });
-  const restarted = new WebUiController({ adapter: { dispose() {} }, config, credentials, power: power() });
+  const controller = new WebUiController({ adapter: { dispose() {} }, config, credentials, power: power(), tls: testTls });
+  const restarted = new WebUiController({ adapter: { dispose() {} }, config, credentials, power: power(), tls: testTls });
   try {
     await assert.rejects(controller.invoke({ action: 'save', turnOffDisplay: 'off' }), /关闭显示器设置/u);
     assert.equal((await controller.invoke({ action: 'save', turnOffDisplay: false })).turnOffDisplay, false);
@@ -98,7 +99,7 @@ test('power follows successful listener starts, stops, and disposal', async () =
     async readRecord() { return undefined; },
     async modifyRecord(_key, update) { return update(undefined); },
   };
-  const options = { adapter: { dispose() { assert.equal(held, false); } }, config: { host: '127.0.0.1', port: 0, publicUrl: '' }, credentials, power };
+  const options = { adapter: { dispose() { assert.equal(held, false); } }, config: { host: '127.0.0.1', port: 0, publicUrl: '' }, credentials, power, tls: testTls };
   const controller = new WebUiController(options);
   const other = new WebUiController({ ...options, power: { start: () => assert.fail('power started after bind failure'), stop() {} } });
   try {

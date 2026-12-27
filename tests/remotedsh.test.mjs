@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { testTls } from './test-tls.mjs';
+import { lanAccess, validateLanIp } from '../plugin/lib/lan-tls.mjs';
 import { WebUiController, ACCESS_KEY, INSTANCE_KEY } from '../plugin/lib/webui-controller.mjs';
 import { WebUiGateway } from '../plugin/lib/webui-gateway.mjs';
 
@@ -10,10 +12,10 @@ const PROBE = '/__remote-dsh/probe';
 const NONCE = '0123456789abcdef'.repeat(2);
 
 async function localGateway(t, options) {
-  const gateway = new WebUiGateway({ adapter: {}, host: '127.0.0.1', port: 0, ...options });
+  const gateway = new WebUiGateway({ adapter: {}, host: '127.0.0.1', port: 0, tls: testTls, ...options });
   t.after(() => gateway.close());
   const urls = await gateway.listen();
-  return { gateway, origin: urls.find(url => url.startsWith('http://127.0.0.1:')) };
+  return { gateway, origin: urls.find(url => url.startsWith('https://127.0.0.1:')) };
 }
 
 function login(origin, password) {
@@ -44,10 +46,10 @@ async function signInAndReadManifest(origin, password) {
   return { response, cookie };
 }
 
-// Use node:http for fixture Host/Origin overrides; fetch controls the Host header.
+// Verify the loopback SAN even when overriding the Host header for the fixture.
 function requestWithHost(origin, path, { body, headers, method = 'GET' }) {
   return new Promise((resolve, reject) => {
-    const req = httpRequest(`${origin}${path}`, { method, headers: { ...headers, ...(body ? { 'content-length': Buffer.byteLength(body) } : {}) } }, res => {
+    const req = httpsRequest(`${origin}${path}`, { method, servername: '', headers: { ...headers, ...(body ? { 'content-length': Buffer.byteLength(body) } : {}) } }, res => {
       res.resume();
       res.on('end', () => resolve(res));
       res.on('error', reject);
@@ -76,7 +78,7 @@ test('RemoteDSH manifest requires an existing session cookie and is never forwar
   assert.match(response.headers.get('content-type'), /^application\/json(?:;|$)/u);
   const manifest = await response.json();
   assert.match(manifest.probeKey, /^[0-9a-f]{64}$/u);
-  assert.deepEqual(manifest, { version: 1, probeKey: manifest.probeKey, urls: ['https://remote.example.test'] });
+  assert.deepEqual(manifest, { version: 1, probeKey: manifest.probeKey, urls: [] });
   assert.equal((await probe(origin)).headers.get('x-remotedsh-proof'), expectedProof(manifest.probeKey, NONCE));
   assert.deepEqual(gateway.urls(), ['https://REMOTE.example.test:443/', origin], 'Desktop links remain unchanged');
   for (const method of ['HEAD', 'POST', 'OPTIONS']) {
@@ -119,32 +121,26 @@ test('RemoteDSH HEAD probe proves the ASCII key without granting access', { time
   assert.equal((await fetch(`${origin}/api/session/list`, { headers: { 'X-RemoteDSH-Nonce': NONCE } })).status, 401);
 });
 
-test('RemoteDSH advertises canonical unicast candidates for the actual listener, not Desktop-only links', () => {
-  const addresses = () => ({
-    'loopback': [{ address: '127.0.0.1', internal: true }, { address: '2001:db8::1', internal: true }],
-    'one': [
-      { address: '192.168.2.7' }, { address: '0.0.0.0' }, { address: '127.1.2.3' }, { address: '169.254.2.3' },
-      { address: 'FD00:0000:0000:0000:0000:0000:0000:0004' }, { address: '::1' }, { address: '::' },
-      { address: 'fe80::1%3' }, { address: 'fea0::1' }, { address: '::ffff:127.1.2.3' }, { address: 'ff02::1' },
-    ],
-    'two': [{ address: '10.58.20.3' }, { address: '192.168.2.7' }, { address: 'fd00::4' }, { address: '2001:db8::5' }],
-  });
-  const gateway = (host, publicUrl) => new WebUiGateway({ host, port: 3081, publicUrl });
-  assert.deepEqual(gateway('::', 'https://DSH.Example.Test:443/').connectionUrls(addresses), [
-    'https://dsh.example.test', 'http://192.168.2.7:3081', 'http://[fd00::4]:3081', 'http://10.58.20.3:3081', 'http://[2001:db8::5]:3081',
-  ]);
-  const ipv4Urls = ['http://192.168.2.7:3081', 'http://10.58.20.3:3081'];
-  assert.deepEqual(gateway('0.0.0.0', 'http://192.168.2.7:3081/').connectionUrls(addresses), ipv4Urls);
-  assert.deepEqual(gateway('::ffff:0.0.0.0').connectionUrls(addresses), ipv4Urls);
-  assert.deepEqual(gateway('FD00:0000::5', 'https://localhost.:443/').connectionUrls(addresses), ['http://[fd00::5]:3081']);
-  assert.deepEqual(gateway('127.0.0.1').connectionUrls(addresses), []);
-  assert.deepEqual(gateway('fe80::1%5', 'https://[::ffff:127.1.2.3]:443/').connectionUrls(addresses), []);
+test('legacy wildcard settings select only the certified LAN origin on 3081', () => {
+  const ip = '192.168.2.5';
+  const allowed = lanAccess(ip);
+  assert.ok(allowed('192.168.2.2'));
+  for (const client of ['192.168.3.2', '127.0.0.1', '198.18.0.1', '::1', undefined]) assert.equal(allowed(client), false);
+  for (const host of ['::', '127.0.0.1', '0.0.0.0', '198.18.0.1', '192.168.2.5/24']) assert.throws(() => validateLanIp(host));
+  for (const host of ['::', '0.0.0.0', ip]) {
+    const gateway = new WebUiGateway({ host, port: 3081, tls: { ...testTls, ip } });
+    assert.deepEqual(gateway.urls(), ['https://192.168.2.5:3081']);
+    assert.deepEqual(gateway.connectionUrls(), gateway.urls());
+  }
+  assert.throws(() => new WebUiGateway({ host: '192.168.2.6', port: 3081, tls: testTls }));
+  assert.throws(() => new WebUiGateway({ host: '::', port: 3081, tls: testTls, publicUrl: 'http://remote.invalid' }));
 });
 
 test('RemoteDSH identity survives a listener restart, controller recreation and a password change', { timeout: 10000 }, async t => {
   const records = new Map();
   const writes = [];
   const makeController = () => new WebUiController({
+    tls: testTls,
     adapter: { dispose() {} }, config: { host: '127.0.0.1', port: 0, publicUrl: '' }, power: { start() {}, stop() {} },
     credentials: {
       async readRecord(key) { return structuredClone(records.get(key)); },
@@ -190,30 +186,45 @@ test('RemoteDSH identity survives a listener restart, controller recreation and 
   assert.deepEqual(writes, [ACCESS_KEY, INSTANCE_KEY, ACCESS_KEY]);
 });
 
-test('configured public HTTPS keeps Secure cookies without breaking direct HTTP LAN sign-in', { timeout: 10000 }, async t => {
+test('a slow old listener releases the same port to the HTTPS gateway on automatic startup', { timeout: 8000 }, async t => {
+  const { gateway, origin } = await localGateway(t, {});
+  const port = gateway.port;
+  const payload = { host: '0.0.0.0', port, password: 'test-password-switch', autoStart: true, publicUrl: '' };
+  const controller = new WebUiController({ adapter: { dispose() {} }, config: {}, tls: testTls,
+    credentials: { async readRecord(name) { return { kind: 'grant', payload: name === ACCESS_KEY ? payload : { probeKey: 'a'.repeat(64) } }; } },
+    power: { start() {}, stop() {} },
+  });
+  t.after(() => controller.dispose());
+  await controller.initialize();
+  assert.equal(controller.snapshot().state, 'error');
+  assert.match(controller.snapshot().error, /EADDRINUSE/);
+  await gateway.close();
+  await new Promise(resolve => setTimeout(resolve, 1300));
+  assert.equal(controller.snapshot().state, 'active');
+  assert.deepEqual(controller.snapshot().urls, [origin]);
+  assert.equal((await probe(origin)).status, 204);
+});
+
+test('only TLS accepts login; cookie issuance and removal are host-only and Secure', { timeout: 10000 }, async t => {
   const password = 'local-test-password';
-  const { gateway, origin } = await localGateway(t, { publicUrl: 'https://dsh.example.test', password });
+  const { origin } = await localGateway(t, { password });
   const body = new URLSearchParams({ password }).toString();
-  const lanHost = `192.168.2.7:${gateway.port}`;
-  const lanHeaders = { host: lanHost, origin: `http://${lanHost}`, 'content-type': 'application/x-www-form-urlencoded' };
+  const lanHost = new URL(origin).host;
+  const lanHeaders = { host: lanHost, origin, 'content-type': 'application/x-www-form-urlencoded' };
+  await assert.rejects(fetch(`http://${lanHost}/__login`, { signal: AbortSignal.timeout(2500) }), TypeError);
+  const denied = await requestWithHost(origin, '/__login', { method: 'POST', body, headers: { ...lanHeaders, origin: `http://${lanHost}` } });
+  assert.equal(denied.statusCode, 403);
   const direct = await requestWithHost(origin, '/__login', { method: 'POST', body, headers: lanHeaders });
   assert.equal(direct.statusCode, 303);
-  assert.doesNotMatch(direct.headers['set-cookie'][0], /; Secure(?:;|$)/u);
-  assert.match(direct.headers['set-cookie'][0], /; HttpOnly; SameSite=Lax; Path=\//u);
+  assert.match(direct.headers['set-cookie'][0], /^__Host-dsh_remote_web=[a-zA-Z0-9_-]{43}; HttpOnly; SameSite=Lax; Path=\/; Secure;/u);
+  assert.equal(direct.headers['permissions-policy'], 'microphone=(self), camera=()');
   const cookie = direct.headers['set-cookie'][0].split(';')[0];
   assert.equal((await requestWithHost(origin, CONNECTIONS, { headers: { host: lanHost, cookie } })).statusCode, 200);
-  assert.equal((await requestWithHost(origin, CONNECTIONS, { headers: { host: 'dsh.example.test' } })).statusCode, 401);
-
-  for (const headers of [
-    { ...lanHeaders, host: 'DSH.EXAMPLE.TEST:443', origin: 'https://dsh.example.test' },
-    { ...lanHeaders, origin: 'https://dsh.example.test', 'x-forwarded-proto': 'https' },
-  ]) {
-    const secure = await requestWithHost(origin, '/__login', { method: 'POST', body, headers });
-    assert.equal(secure.statusCode, 303);
-    assert.match(secure.headers['set-cookie'][0], /; Secure(?:;|$)/u);
-  }
+  assert.equal((await requestWithHost(origin, CONNECTIONS, { headers: { host: '192.168.2.6:3081', cookie } })).statusCode, 421);
+  const logout = await requestWithHost(origin, '/__logout', { headers: { host: lanHost, cookie } });
+  assert.match(logout.headers['set-cookie'][0], /^__Host-dsh_remote_web=; .*Secure; Max-Age=0$/u);
   const tokenLogin = await requestWithHost(origin, `/?token=${password}&keep=1`, { headers: { host: lanHost } });
   assert.equal(tokenLogin.statusCode, 303);
   assert.equal(tokenLogin.headers.location, '/?keep=1');
-  assert.doesNotMatch(tokenLogin.headers['set-cookie'][0], /; Secure(?:;|$)/u);
+  assert.match(tokenLogin.headers['set-cookie'][0], /; Secure(?:;|$)/u);
 });

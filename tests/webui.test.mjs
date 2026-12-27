@@ -10,6 +10,7 @@ import { createWebUiAdapter } from '../plugin/lib/webui-adapter.mjs';
 import { WebUiController } from '../plugin/lib/webui-controller.mjs';
 import { WebUiGateway } from '../plugin/lib/webui-gateway.mjs';
 import * as Plugin from '../plugin/index.js';
+import { testTls } from './test-tls.mjs';
 
 const CONTROL_PATH = '/remote-web-control/control';
 const CONTROL_HEADERS = { 'content-type': 'application/json', 'x-dsh-remote-control': '1' };
@@ -80,7 +81,7 @@ test('Desktop saves auto-start across remount and can edit settings while active
   const cookie = await signIn(origin, password);
   const live = { ...LOOPBACK_SETTINGS, port: Number(new URL(origin).port) };
   // Check a different bind address and fixed port without actually binding them.
-  const pending = { host: '::1', port: live.port === 65535 ? 65534 : 65535, publicUrl: 'https://desktop-next.example.invalid', turnOffDisplay: true };
+  const pending = { host: '127.0.0.1', port: live.port === 65535 ? 65534 : 65535, publicUrl: 'https://desktop-next.example.invalid', turnOffDisplay: true };
   const expected = { state: 'active', live, settings: pending, urls: [origin], autoStart: true, hasCustomPassword: true };
   assertControlSnapshot(await send({ action: 'save', ...pending, autoStart: true }), expected, [password]);
   assertControlSnapshot(await control(origin, { cookie, origin })({ action: 'status' }), expected, [password]);
@@ -164,7 +165,7 @@ test('signed-in remote edits apply at the next start without changing the live l
   assert.equal(started.status, 200);
   const oldPassword = started.body.password;
   assert.match(oldPassword, /^[A-Za-z0-9_-]{12}$/u);
-  const origin = started.body.urls.find(url => url.startsWith('http://127.0.0.1:'));
+  const origin = started.body.urls.find(url => url.startsWith('https://127.0.0.1:'));
   assert.ok(origin);
   const cookie = await signIn(origin, oldPassword);
   const remote = control(origin, { cookie, origin });
@@ -175,7 +176,7 @@ test('signed-in remote edits apply at the next start without changing the live l
   const passwords = [oldPassword, newPassword];
   assertControlSnapshot(await remote(status), liveSnapshot, passwords);
 
-  const ws = new WebSocket(origin.replace('http:', 'ws:') + '/api/remote.mux', { headers: { cookie, origin } });
+  const ws = new WebSocket(origin.replace('https:', 'wss:') + '/api/remote.mux', { headers: { cookie, origin } });
   t.after(() => ws.terminate());
   await once(ws, 'open', { signal: t.signal });
   const pending = { ...LOOPBACK_SETTINGS, publicUrl: 'https://next.example.invalid', turnOffDisplay: true };
@@ -202,7 +203,7 @@ test('signed-in remote edits apply at the next start without changing the live l
   await mountControl(f, initial);
   const restarted = await desktop(status);
   assert.equal(restarted.status, 200);
-  const newOrigin = restarted.body.urls.find(url => url.startsWith('http://127.0.0.1:'));
+  const newOrigin = restarted.body.urls.find(url => url.startsWith('https://127.0.0.1:'));
   assert.ok(newOrigin);
   const restartedSnapshot = { ...savedSnapshot, live: { ...pending, port: Number(new URL(newOrigin).port) }, urls: [pending.publicUrl, newOrigin] };
   assertControlSnapshot(restarted, restartedSnapshot, passwords);
@@ -279,7 +280,7 @@ test('the real Host GUI is served through a password listener and stays closed u
   assert.equal(started.status, 200);
   assert.equal(started.body.state, 'active');
   assert.match(started.body.password, /^[A-Za-z0-9_-]{12}$/u);
-  const origin = started.body.urls.find(url => url.startsWith('http://127.0.0.1:'));
+  const origin = started.body.urls.find(url => url.startsWith('https://127.0.0.1:'));
 
   const loginRedirect = await request(origin, '/', {}, { redirect: 'manual' });
   assert.equal(loginRedirect.status, 303);
@@ -335,7 +336,7 @@ test('the real Host GUI is served through a password listener and stays closed u
   assert.ok(users.some(message => message.content[0].text === 'remote browser prompt'));
 
   const wsOrigin = new URL(origin).origin;
-  const ws = new WebSocket(origin.replace('http:', 'ws:') + '/api/remote.mux', { headers: { cookie, origin: wsOrigin } });
+  const ws = new WebSocket(origin.replace('https:', 'wss:') + '/api/remote.mux', { headers: { cookie, origin: wsOrigin } });
   ws.on('error', () => {});
   await once(ws, 'open');
   const frames = [];
@@ -345,7 +346,7 @@ test('the real Host GUI is served through a password listener and stays closed u
   while (!frames.some(frame => frame.type === 'item') && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20));
   assert.ok(frames.some(frame => frame.type === 'item' && frame.streamId === 'state'));
 
-  const unauthenticated = new WebSocket(origin.replace('http:', 'ws:') + '/api/remote.mux', { headers: { origin: wsOrigin } });
+  const unauthenticated = new WebSocket(origin.replace('https:', 'wss:') + '/api/remote.mux', { headers: { origin: wsOrigin } });
   unauthenticated.on('error', () => {});
   const outcome = await Promise.race([once(unauthenticated, 'unexpected-response').then(([, res]) => res.statusCode), once(unauthenticated, 'open').then(() => 'open')]);
   assert.equal(outcome, 401);
@@ -365,7 +366,7 @@ test('forwarded question answers use the same Host Peer as their event stream', 
   }, { home: f.root });
   t.after(unregister);
 
-  const gateway = new WebUiGateway({ adapter: createWebUiAdapter(f.ctx), host: '127.0.0.1', port: 0 });
+  const gateway = new WebUiGateway({ adapter: createWebUiAdapter(f.ctx), host: '127.0.0.1', port: 0, tls: testTls });
   const [origin] = await gateway.listen();
   t.after(() => gateway.close());
   const login = async () => {
@@ -378,7 +379,7 @@ test('forwarded question answers use the same Host Peer as their event stream', 
   const cookie = await login();
   const otherCookie = await login();
   const attach = async () => {
-    const ws = new WebSocket(origin.replace('http:', 'ws:') + '/api/remote.mux', { headers: { cookie, origin } });
+    const ws = new WebSocket(origin.replace('https:', 'wss:') + '/api/remote.mux', { headers: { cookie, origin } });
     t.after(() => ws.terminate());
     const frames = on(ws, 'message', { signal: AbortSignal.timeout(5000) });
     const readFrame = async () => {
@@ -446,13 +447,13 @@ test('mux relays duplex uplink items and ends the stream', { timeout: 10000 }, a
     })(),
     failure: error => ({ code: 'test', message: String(error?.message ?? error), details: {} }),
   };
-  const gateway = new WebUiGateway({ adapter, host: '127.0.0.1', port: 0, publicUrl: '' });
+  const gateway = new WebUiGateway({ adapter, host: '127.0.0.1', port: 0, publicUrl: '', tls: testTls });
   const urls = await gateway.listen();
   t.after(async () => { await gateway.close(); });
-  const origin = urls.find(url => url.startsWith('http://127.0.0.1:'));
+  const origin = urls.find(url => url.startsWith('https://127.0.0.1:'));
   const login = await request(origin, '/__login', { 'content-type': 'application/x-www-form-urlencoded' }, { method: 'POST', body: `password=${encodeURIComponent(gateway.password)}`, redirect: 'manual' });
   const cookie = cookieOf(login);
-  const ws = new WebSocket(origin.replace('http:', 'ws:') + '/api/remote.mux', { headers: { cookie, origin } });
+  const ws = new WebSocket(origin.replace('https:', 'wss:') + '/api/remote.mux', { headers: { cookie, origin } });
   ws.on('error', () => {});
   await once(ws, 'open');
   const frames = [];

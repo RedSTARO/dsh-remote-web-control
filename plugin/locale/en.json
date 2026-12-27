@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Remote web control",
-    "description": "Open this host’s full Web UI in a browser. Off by default. After signing in, you can save settings from the remote page for the next start. Share the access password only with people you fully trust."
+    "description": "Open this host’s full Web UI over LAN HTTPS. Provision a certificate and start remote access in Settings. The default port is 3081. Disabling disconnects clients. The password grants full host access."
   }
 }

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { isIP } from 'node:net';
+import { isIPv4 } from 'node:net';
 import { isProbeKey, WebUiGateway } from './webui-gateway.mjs';
 import { createWindowsPower } from './windows-power.mjs';
 import { ControlError } from './control-route.mjs';
@@ -27,7 +27,7 @@ async function loadProbeKey(credentials) {
 
 function settings(input, defaults) {
   const host = String(input.host ?? defaults.host).trim().replace(/^\[|\]$/gu, '');
-  if (!isIP(host)) throw new Error('监听地址必须是 IPv4 或 IPv6 字面量');
+  if (host !== '::' && !isIPv4(host)) throw new Error('监听地址必须是证书对应的局域网 IPv4 地址');
   const port = input.port ?? defaults.port;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('端口必须是 0–65535 范围内的整数');
   const turnOffDisplay = input.turnOffDisplay ?? defaults.turnOffDisplay ?? true;
@@ -35,7 +35,7 @@ function settings(input, defaults) {
   const publicUrl = (input.publicUrl ?? defaults.publicUrl).trim();
   if (publicUrl) {
     let url; try { url = new URL(publicUrl); } catch { throw new Error('publicUrl 必须是完整 URL'); }
-    if (!['http:', 'https:'].includes(url.protocol) || url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('publicUrl 必须是 HTTP(S) 根地址');
+    if (url.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('publicUrl 必须是 HTTPS 根地址');
     return { host, port, publicUrl: url.origin, turnOffDisplay };
   }
   return { host, port, publicUrl, turnOffDisplay };
@@ -49,8 +49,9 @@ function validatePassword(password) {
 
 /** Owns the listener and its persisted remote access grant. */
 export class WebUiController {
-  constructor({ adapter, config, credentials, power = createWindowsPower() }) {
+  constructor({ adapter, config, credentials, power = createWindowsPower(), tls }) {
     this.adapter = adapter; this.config = { ...config }; this.credentials = credentials;
+    this.tls = tls;
     this.power = power;
     this.gateway = undefined; this.state = 'disabled'; this.error = undefined;
     this.queue = Promise.resolve(); this.disposed = false;
@@ -65,16 +66,35 @@ export class WebUiController {
       try {
         const record = await this.credentials.readRecord(ACCESS_KEY);
         if (record?.kind !== 'grant') return;
-        this.config = settings(record.payload, this.config);
+        // Old cleartext public links cannot be advertised by the TLS listener.
+        const previous = record.payload;
+        this.config = settings(/^http:/i.test(previous.publicUrl) ? { ...previous, publicUrl: '' } : previous, this.config);
         this.saved = record.payload;
         if (this.saved.autoStart === true) {
           validatePassword(this.saved.password);
-          await this.start({});
+          await this.autoStart();
         }
       } catch (error) {
         this.state = 'error'; this.error = error.message;
       }
     });
+  }
+  async autoStart(handoffTries = 3) {
+    if (this.disposed || this.gateway || !this.saved?.autoStart) return;
+    try { await this.start({}); }
+    catch (error) {
+      // HMR can start the new gateway while the old listener is draining.
+      // Retry briefly on the same port; never choose a second port. Wi-Fi
+      // may also not have acquired the certified IP yet during a cold boot.
+      const handoff = error.cause?.code === 'EADDRINUSE' && handoffTries > 0;
+      if (this.disposed || (!handoff && error.cause?.code !== 'EADDRNOTAVAIL')) throw error;
+      this.retry = setTimeout(() => {
+        this.run(() => this.autoStart(handoff ? handoffTries - 1 : handoffTries)).catch(error => {
+          this.state = 'error'; this.error = error.message;
+        });
+      }, handoff ? 1000 : 10000);
+      this.retry.unref();
+    }
   }
   snapshot(password) {
     return {
@@ -124,6 +144,7 @@ export class WebUiController {
   }
   async start(request) {
     if (this.gateway) throw new Error('already-running');
+    clearTimeout(this.retry);
     const next = settings(request, this.config);
     const password = request.password || this.saved?.password;
     if (password !== undefined && password !== '') validatePassword(password);
@@ -131,14 +152,14 @@ export class WebUiController {
     let gateway;
     try {
       const probeKey = await loadProbeKey(this.credentials);
-      gateway = new WebUiGateway({ adapter: this.adapter, ...next, password: password || undefined, probeKey,
+      gateway = new WebUiGateway({ adapter: this.adapter, ...next, password: password || undefined, probeKey, tls: this.tls,
         control: (body, admitRemote) => this.invoke(body, admitRemote),
       });
       await gateway.listen();
     } catch (error) {
       try { await gateway?.close(); } catch { /* The listener never started. */ }
       this.state = 'error'; this.error = `监听 ${next.host}:${next.port} 失败：${error?.message ?? String(error)}`;
-      throw new Error(this.error);
+      throw new Error(this.error, { cause: error });
     }
     this.gateway = gateway; this.state = 'active';
     this.activeTurnOffDisplay = next.turnOffDisplay;
@@ -147,6 +168,7 @@ export class WebUiController {
     return this.snapshot(password ? undefined : gateway.password);
   }
   async stop() {
+    clearTimeout(this.retry);
     this.state = 'stopping';
     try {
       const powerStopped = this.power.stop();
@@ -158,6 +180,7 @@ export class WebUiController {
   }
   dispose() {
     this.disposed = true;
+    clearTimeout(this.retry);
     void this.power.stop();
     return this.run(async () => { try { await this.stop(); } finally { await this.adapter.dispose(); } });
   }

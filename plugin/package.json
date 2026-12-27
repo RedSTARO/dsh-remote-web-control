@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-remote-web-control",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Serve this Desktop's Web UI to a browser through an optional password-protected listener",
+  "description": "Serve the current DSH Web UI over password-protected LAN HTTPS and WSS on a single port.",
   "license": "MIT",
   "exports": {
     ".": "./index.js",
@@ -11,7 +11,7 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "lib/*.mjs", "cordis.patch.yml", "locale/*.json", "icon.svg", "LICENSE", "README.md"],
+  "files": ["index.js", "client.js", "lib/*.mjs", "cordis.patch.yml", "locale/*.json", "icon.svg", "LICENSE", "README.md", "provision.sh"],
   "dependencies": { "@deepseek-ai/schemastery": "~3.19.0", "ws": "8.21.3" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },

@@ -13,9 +13,9 @@ window.__ModuleLoader__.load({
         nextStartHelp: 'Changes to the address, password and display take effect the next time remote access starts. Saving does not interrupt the current connection.',
         saved: 'Settings saved.', saving: 'Saving settings…', loadingStatus: 'Reading status…',
         hostOnly: 'Start or stop remote access from the host.',
-        portHelp: 'Use 0 to pick an available port at each start. Use a fixed port for a reverse proxy.',
-        host: 'Bind address (IPv4 or IPv6)', port: 'Port', publicUrl: 'Public URL (optional HTTP(S) origin)',
-        publicHelp: 'Use a dedicated origin without a path, query or fragment. For public access, an HTTPS reverse proxy is recommended; no identity provider is required. Route that origin to the bind address and port. Plain HTTP does not encrypt the password or session. Use :: for dual-stack IPv4 and IPv6, or a literal such as 0.0.0.0 or ::1.',
+        portHelp: 'HTTPS and WSS share port 3081 by default. The listener uses the LAN IP in the certificate, even when the saved address is :: or 0.0.0.0.',
+        host: 'LAN address (certificate IPv4)', port: 'Port', publicUrl: 'Public URL (optional HTTPS origin)',
+        publicHelp: 'Leave blank for LAN access. Use a trusted certificate and an HTTPS URL without a path, query or fragment. Plain HTTP is not supported.',
         status: 'Status', refresh: 'Refresh status', unknown: 'Unknown', disabled: 'Disabled', starting: 'Starting', active: 'Active', stopping: 'Stopping', error: 'Error',
         start: 'Start remote Web UI', stop: 'Stop remote Web UI',
         stopHelp: 'Stop closes network access and disconnects remote clients. It does not cancel tasks already submitted or undo completed actions.',
@@ -43,9 +43,9 @@ window.__ModuleLoader__.load({
         nextStartHelp: '地址、口令和熄屏设置在下次开启远程访问时生效。保存不会中断当前连接。',
         saved: '设置已保存。', saving: '正在保存设置…', loadingStatus: '正在读取状态…',
         hostOnly: '手动开启或停止远程访问，请在主机端操作。',
-        portHelp: '填 0 会在每次开启时自动选用可用端口；使用反向代理时请选择固定端口。',
-        host: '监听地址（IPv4 或 IPv6）', port: '端口', publicUrl: '公网 URL（可选，仅 HTTP(S) 独占 origin）',
-        publicHelp: '使用独占的 origin，不含路径、查询或片段。公网建议使用 HTTPS 反向代理，无需 IdP；将该 origin 转发到监听地址与端口。明文 HTTP 不会加密口令或会话。填 :: 可同时监听 IPv4 与 IPv6，也可填 0.0.0.0、::1 等地址。',
+        portHelp: 'HTTPS 和 WSS 默认共用 3081 端口。旧配置中的 :: 或 0.0.0.0 也只监听证书绑定的内网地址。',
+        host: '监听地址（证书对应的内网 IPv4）', port: '端口', publicUrl: '公网 URL（可选，仅 HTTPS）',
+        publicHelp: '仅在内网使用时留空。其他入口必须是可信的 HTTPS 根地址，不含路径、查询或片段。不支持明文 HTTP。',
         status: '当前状态', refresh: '刷新状态', unknown: '未知', disabled: '已关闭', starting: '正在启动', active: '已开启', stopping: '正在停止', error: '错误',
         start: '开启远程 WebUI', stop: '停止远程 WebUI',
         stopHelp: '停止仅关闭网络入口并断开远程客户端，不取消已经提交的任务，也不会回滚已完成的操作。',
@@ -296,7 +296,7 @@ window.__ModuleLoader__.load({
         ...attributes, value, disabled: !editable || Boolean(attributes.disabled), onChange: event => change(update)(event.target.value),
       }));
       const urls = (snapshot?.urls || []).filter(url => {
-        try { return ['http:', 'https:'].includes(new URL(url).protocol); } catch { return false; }
+        try { return new URL(url).protocol === 'https:'; } catch { return false; }
       });
       const listeningAt = typeof snapshot?.host === 'string' && Number.isInteger(snapshot.port)
         ? `${snapshot.host.includes(':') ? `[${snapshot.host}]` : snapshot.host}:${snapshot.port}` : null;

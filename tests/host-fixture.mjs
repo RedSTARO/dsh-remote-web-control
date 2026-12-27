@@ -16,6 +16,7 @@ import Controller from '@deepseek-ai/dsh-api-session-controller';
 import * as Executor from '@deepseek-ai/dsh-tool-executor-native';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import { WebUiController } from '../plugin/lib/webui-controller.mjs';
+import { testTls } from './test-tls.mjs';
 
 const require = createRequire(import.meta.url);
 const fromController = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'));
@@ -26,7 +27,7 @@ export async function dependency(name, via) {
 }
 export const prompt = (sessionId, text, mode = 'followup') => ({ sessionId, requestId: crypto.randomUUID(), content: [{ type: 'text', text }], mode });
 export function rpcRequest(method, args) {
-  return new Request(`http://remote.invalid/api/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method, payload: { args } }) });
+  return new Request(`https://remote.invalid/api/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method, payload: { args } }) });
 }
 export async function until(predicate, message = 'condition', timeoutMs = 3000) {
   const end = Date.now() + timeoutMs;
@@ -37,6 +38,7 @@ export async function hostFixture(t) {
   // Exercise the real plugin/listener without changing this machine's power state.
   t.mock.method(WebUiController.prototype, 'start', async function (...args) {
     this.power = { start() {}, stop() {} };
+    this.tls = testTls;
     return startWebUi.apply(this, args);
   });
   const root = await mkdtemp(join(tmpdir(), 'dsh-real-host-'));

@@ -124,7 +124,7 @@ async function fixture(t, { active = 'zh', remote = false, respond, listDirector
 }
 
 const disabled = { state: 'disabled', host: '0.0.0.0', port: 3081, publicUrl: '', urls: [], clients: 0 };
-const active = { ...disabled, state: 'active', urls: ['http://127.0.0.1:3081/'], clients: 1 };
+const active = { ...disabled, state: 'active', urls: ['https://192.168.2.5:3081/'], clients: 1 };
 
 test('stock Desktop needs no native bridge: status, start, clickable URLs, password, refresh and stop', async t => {
   const f = await fixture(t, { respond(request, count) {
@@ -199,7 +199,7 @@ test('remote settings show the live listener but edit and save the next start wi
   assert.equal(f.button('停止远程 WebUI'), undefined);
   assert.equal(f.checkbox('端口').props.value, '4098');
   await f.input('端口', '4099');
-  await f.input('公网 URL（可选，仅 HTTP(S) 独占 origin）', 'https://remote.example.test');
+  await f.input('公网 URL（可选，仅 HTTPS）', 'https://remote.example.test');
   await f.input('自定义口令（至少 12 个字符）', 'test-only-password');
   await act(async () => { f.checkbox('DSH 启动时自动开启').props.onChange({ target: { checked: true } }); });
   await act(async () => { f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）').props.onChange({ target: { checked: false } }); });
@@ -315,8 +315,8 @@ test('typing and closing abort directory scans, and expired login is distinguish
 
 test('bind address, port and optional public origin are sent through the same callback', async t => {
   const f = await fixture(t, { respond: request => request.action === 'start' ? active : disabled });
-  await f.input('监听地址（IPv4 或 IPv6）', '127.0.0.1'); await f.input('端口', '4099');
-  await f.input('公网 URL（可选，仅 HTTP(S) 独占 origin）', 'https://remote.example.com');
+  await f.input('监听地址（证书对应的内网 IPv4）', '127.0.0.1'); await f.input('端口', '4099');
+  await f.input('公网 URL（可选，仅 HTTPS）', 'https://remote.example.com');
   await f.click('开启远程 WebUI');
   assert.deepEqual(f.calls[1].request, { action: 'start', host: '127.0.0.1', port: 4099, publicUrl: 'https://remote.example.com', turnOffDisplay: true });
 });
@@ -344,7 +344,7 @@ test('invalid ports never dispatch start and backend public-origin errors are sh
   const f = await fixture(t, { respond: request => request.action === 'start' ? { ok: false, status: 400, body: { error: 'publicUrl must be an HTTP(S) origin without a path' } } : disabled });
   await f.input('端口', '65536'); await f.click('开启远程 WebUI'); assert.equal(f.calls.length, 1);
   assert.match(f.text(), /0–65535/u);
-  await f.input('端口', '3081'); await f.input('公网 URL（可选，仅 HTTP(S) 独占 origin）', 'https://example.com/path');
+  await f.input('端口', '3081'); await f.input('公网 URL（可选，仅 HTTPS）', 'https://example.com/path');
   await f.click('开启远程 WebUI');
   assert.match(f.text(), /publicUrl must be an HTTP\(S\) origin without a path/u);
 });
@@ -364,8 +364,8 @@ test('pending operations disable buttons and coalesce duplicate clicks', async t
   assert.equal(f.button('停止远程 WebUI').props.disabled, false);
 });
 
-test('opening an already active status never retrieves a password or renders non-HTTP links', async t => {
-  const f = await fixture(t, { respond: () => ({ ...active, password: 'must-not-be-read-from-status', urls: [...active.urls, 'javascript:alert(1)'] }) });
+test('opening an active status never retrieves a password or renders non-HTTPS links', async t => {
+  const f = await fixture(t, { respond: () => ({ ...active, password: 'must-not-be-read-from-status', urls: [...active.urls, 'http://192.168.2.5:3081/', 'javascript:alert(1)'] }) });
   assert.equal(f.root.root.findAllByType('textarea').length, 0); assert.doesNotMatch(f.text(), /must-not-be-read/u);
   assert.equal(f.root.root.findAllByType('a').length, 1);
   assert.deepEqual(f.calls.map(call => call.request.action), ['status']);
