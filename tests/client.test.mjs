@@ -11,7 +11,7 @@ import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/w
 const directorySlots = ['sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow', 'workspace.picker.directoryFlow'];
 const directoryFactory = 'remote-web-control.directoryPicker';
 
-async function fixture(t, { active = 'zh', remote = false, respond, listDirectories } = {}) {
+async function fixture(t, { active = 'zh', remote = false, respond, listDirectories, timers = {} } = {}) {
   const source = await readFile(new URL('../plugin/client.js', import.meta.url), 'utf8');
   const dictionaries = new Map(), listeners = new Set(), effects = [], registrations = [], factories = new Map(), calls = [], scans = [];
   let snapshot = Object.freeze({ active, revision: 0, locales: [] }), module, subscriptions = 0;
@@ -38,7 +38,7 @@ async function fixture(t, { active = 'zh', remote = false, respond, listDirector
     const reply = await (respond?.(request, calls.length) ?? { state: 'disabled', host: '0.0.0.0', port: 3081, publicUrl: '', urls: [], clients: 0 });
     return { ok: reply.ok ?? true, status: reply.status ?? 200, async json() { return reply.body ?? reply; } };
   };
-  runInNewContext(source, { window, fetch, URL, URLSearchParams, AbortController });
+  runInNewContext(source, { window, fetch, URL, URLSearchParams, AbortController, ...timers });
   assert.equal(module.id, '@local/dsh-remote-web-control');
   const plugin = module.factory(name => { assert.equal(name, 'react'); return React; });
   assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale']);
@@ -126,6 +126,63 @@ async function fixture(t, { active = 'zh', remote = false, respond, listDirector
 const disabled = { state: 'disabled', host: '0.0.0.0', port: 3081, publicUrl: '', urls: [], clients: 0 };
 const active = { ...disabled, state: 'active', urls: ['https://192.168.2.5:3081/'], clients: 1 };
 
+const wifiUrl = 'https://remotedsh-123456abcdef.local:3081';
+const wifiStatus = { ...active, host: '10.42.0.10', wifiAuto: true, wifiFollowing: true, wifiPrefix: 23,
+  wifiUrl, urls: [wifiUrl, 'https://10.42.0.10:3081'] };
+
+test('local Wi-Fi status updates automatically without losing a draft or offering stale links', async t => {
+  let pending, reply = wifiStatus;
+  const timers = {
+    setTimeout(fn, ms) { assert.equal(ms, 4000); assert.equal(pending, undefined); return pending = fn; },
+    clearTimeout(fn) { if (pending === fn) pending = undefined; },
+  };
+  const tick = () => act(async () => { const refresh = pending; pending = undefined; await refresh(); });
+  const f = await fixture(t, { timers, respond: () => reply });
+  const links = () => f.root.root.findAllByType('a').map(a => a.props.href);
+  assert.deepEqual(links(), wifiStatus.urls);
+  assert.match(f.text(), /固定入口/u);
+  assert.match(f.text(), /自动跟随 Wi-Fi/u);
+  assert.match(f.text(), /不限制来源网段/u);
+  assert.match(f.text(), /跨网段时 .local 名称可能无法解析/u);
+  assert.match(f.text(), /\/23/u);
+  await f.input('公网 URL（可选，仅 HTTPS）', 'https://pending.example');
+  reply = { ok: false, status: 503, body: { error: 'offline' } };
+  await tick();
+  assert.deepEqual(links(), []);
+  assert.match(f.text(), /offline/u);
+  const delayed = Promise.withResolvers();
+  reply = delayed.promise;
+  let request;
+  await act(async () => { request = f.button('刷新状态').props.onClick(); });
+  assert.deepEqual(links(), []);
+  await act(async () => {
+    delayed.resolve({ ...wifiStatus, host: '192.168.2.5', wifiPrefix: 24, urls: [wifiUrl, 'https://192.168.2.5:3081'] });
+    await request;
+  });
+  assert.deepEqual(links(), [wifiUrl, 'https://192.168.2.5:3081']);
+  assert.equal(f.checkbox('公网 URL（可选，仅 HTTPS）').props.value, 'https://pending.example');
+  reply = { ...wifiStatus, state: 'waiting', urls: [], host: '', wifiUrl: undefined, wifiPrefix: undefined };
+  await tick();
+  assert.match(f.text(), /等待 Wi-Fi/u);
+  assert.deepEqual(links(), []);
+  reply = { ...wifiStatus, wifiUrl: undefined, wifiNameUnavailable: true, urls: [wifiStatus.urls[1]] };
+  await tick();
+  assert.match(f.text(), /暂时无法发布/u);
+  assert.deepEqual(links(), [wifiStatus.urls[1]]);
+  reply = { ...disabled, wifiAuto: true, wifiFollowing: false };
+  await f.click('停止远程 WebUI');
+  assert.equal(pending, undefined);
+});
+
+test('remote settings display the stable URL as text with migration steps, never run a background poll', async t => {
+  const f = await fixture(t, { remote: true, respond: () => wifiStatus });
+  assert.ok(f.text().includes(wifiUrl));
+  assert.ok(f.text().includes('https://10.42.0.10:3081'));
+  assert.match(f.text(), /更换网址/u);
+  assert.equal(f.root.root.findAllByType('a').length, 0);
+  assert.equal(f.button('停止远程 WebUI'), undefined);
+});
+
 test('stock Desktop needs no native bridge: status, start, clickable URLs, password, refresh and stop', async t => {
   const f = await fixture(t, { respond(request, count) {
     if (request.action === 'start') return { ...active, password: 'random-secret-for-manual-copy' };
@@ -180,7 +237,7 @@ test('a returned error status is visible verbatim and permits retry', async t =>
 });
 
 test('remote settings show the live listener but edit and save the next start without start/stop controls', async t => {
-  const initial = { ...active, settings: { host: '::1', port: 4098, publicUrl: '', turnOffDisplay: true } };
+  const initial = { ...active, settings: { host: '::', port: 4098, publicUrl: '', turnOffDisplay: true } };
   let current = initial;
   const f = await fixture(t, { remote: true, respond(request) {
     if (request.action === 'save') {
@@ -197,26 +254,28 @@ test('remote settings show the live listener but edit and save the next start wi
   assert.doesNotMatch(f.text(), /请在原 Desktop/u);
   assert.equal(f.button('开启远程 WebUI'), undefined);
   assert.equal(f.button('停止远程 WebUI'), undefined);
-  assert.equal(f.checkbox('端口').props.value, '4098');
-  await f.input('端口', '4099');
+  assert.match(f.text(), /HTTPS 和 WSS 固定共用 3081 端口/u);
+  assert.doesNotMatch(f.text(), /4098/u);
+  assert.equal(f.root.root.findAllByProps({ type: 'number' }).length, 0);
   await f.input('公网 URL（可选，仅 HTTPS）', 'https://remote.example.test');
   await f.input('自定义口令（至少 12 个字符）', 'test-only-password');
   await act(async () => { f.checkbox('DSH 启动时自动开启').props.onChange({ target: { checked: true } }); });
   await act(async () => { f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）').props.onChange({ target: { checked: false } }); });
   await f.click('保存设置');
-  assert.deepEqual(f.calls[1].request, { action: 'save', host: '::1', port: 4099, publicUrl: 'https://remote.example.test', autoStart: true, turnOffDisplay: false, clearPassword: false, password: 'test-only-password' });
+  assert.deepEqual(f.calls[1].request, { action: 'save', host: '::', port: 3081, publicUrl: 'https://remote.example.test', autoStart: true, turnOffDisplay: false, clearPassword: false, password: 'test-only-password' });
   for (const call of f.calls) assert.equal(call.url, '/remote-web-control/control');
   assert.match(f.text(), /设置已保存/u);
   assert.doesNotMatch(f.text(), /test-only-password/u);
   assert.equal(f.root.root.findAllByType('a').length, 0, 'the remote page does not offer links to the Host’s loopback');
   await f.language('en'); assert.match(f.text(), /Settings saved/u);
-  await f.input('Port', '0');
+  assert.match(f.text(), /HTTPS and WSS use only port 3081/u);
+  await f.input('LAN address (certificate IPv4)', '192.168.2.5');
   assert.doesNotMatch(f.text(), /Settings saved/u);
   await f.click('Refresh status');
-  assert.equal(f.checkbox('Port').props.value, '0', 'refreshing status preserves a pending edit');
+  assert.equal(f.checkbox('LAN address (certificate IPv4)').props.value, '192.168.2.5', 'refreshing status preserves a pending edit');
   assert.equal(f.checkbox('Start automatically when DSH starts').props.checked, true);
   await f.click('Save settings');
-  assert.equal(f.calls.at(-1).request.port, 0, 'a dynamic port is valid in the settings form');
+  assert.equal(f.calls.at(-1).request.port, 3081);
 });
 
 test('a remote settings request returning 401 disables edits and links to sign in again', async t => {
@@ -313,12 +372,13 @@ test('typing and closing abort directory scans, and expired login is distinguish
   assert.deepEqual(picker.outcomes, ['cancel']);
 });
 
-test('bind address, port and optional public origin are sent through the same callback', async t => {
-  const f = await fixture(t, { respond: request => request.action === 'start' ? active : disabled });
-  await f.input('监听地址（证书对应的内网 IPv4）', '127.0.0.1'); await f.input('端口', '4099');
+test('desktop always starts on 3081 even if a previous status reported port zero', async t => {
+  const f = await fixture(t, { respond: request => request.action === 'start' ? active : { ...disabled, port: 0 } });
+  assert.equal(f.root.root.findAllByProps({ type: 'number' }).length, 0);
+  await f.input('监听地址（证书对应的内网 IPv4）', '192.168.2.5');
   await f.input('公网 URL（可选，仅 HTTPS）', 'https://remote.example.com');
   await f.click('开启远程 WebUI');
-  assert.deepEqual(f.calls[1].request, { action: 'start', host: '127.0.0.1', port: 4099, publicUrl: 'https://remote.example.com', turnOffDisplay: true });
+  assert.deepEqual(f.calls[1].request, { action: 'start', host: '192.168.2.5', port: 3081, publicUrl: 'https://remote.example.com', turnOffDisplay: true });
 });
 
 test('display-off preference defaults on, persists with save, and rides start', async t => {
@@ -340,11 +400,11 @@ test('a saved display-off preference is restored from status', async t => {
   assert.match(f.text(), /主机显示器保持常亮/u);
 });
 
-test('invalid ports never dispatch start and backend public-origin errors are shown unchanged', async t => {
+test('blank addresses never dispatch start and backend public-origin errors are shown unchanged', async t => {
   const f = await fixture(t, { respond: request => request.action === 'start' ? { ok: false, status: 400, body: { error: 'publicUrl must be an HTTP(S) origin without a path' } } : disabled });
-  await f.input('端口', '65536'); await f.click('开启远程 WebUI'); assert.equal(f.calls.length, 1);
-  assert.match(f.text(), /0–65535/u);
-  await f.input('端口', '3081'); await f.input('公网 URL（可选，仅 HTTPS）', 'https://example.com/path');
+  await f.input('监听地址（证书对应的内网 IPv4）', '  '); await f.click('开启远程 WebUI'); assert.equal(f.calls.length, 1);
+  assert.match(f.text(), /请填写监听地址/u);
+  await f.input('监听地址（证书对应的内网 IPv4）', '::'); await f.input('公网 URL（可选，仅 HTTPS）', 'https://example.com/path');
   await f.click('开启远程 WebUI');
   assert.match(f.text(), /publicUrl must be an HTTP\(S\) origin without a path/u);
 });

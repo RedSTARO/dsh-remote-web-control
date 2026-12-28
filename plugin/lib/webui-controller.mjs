@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { isIPv4 } from 'node:net';
-import { isProbeKey, WebUiGateway } from './webui-gateway.mjs';
+import { isProbeKey, validateListenerPort, WebUiGateway } from './webui-gateway.mjs';
 import { createWindowsPower } from './windows-power.mjs';
 import { ControlError } from './control-route.mjs';
+import { sameWifi } from './wifi.mjs';
 
 export const ACCESS_KEY = 'local-remote-web-control/access';
 export const INSTANCE_KEY = 'local-remote-web-control/instance';
@@ -25,11 +26,11 @@ async function loadProbeKey(credentials) {
   return key;
 }
 
-function settings(input, defaults) {
+function settings(input, defaults, tls) {
   const host = String(input.host ?? defaults.host).trim().replace(/^\[|\]$/gu, '');
   if (host !== '::' && !isIPv4(host)) throw new Error('监听地址必须是证书对应的局域网 IPv4 地址');
-  const port = input.port ?? defaults.port;
-  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('端口必须是 0–65535 范围内的整数');
+  const { port = defaults.port } = input;
+  validateListenerPort(host, port, tls);
   const turnOffDisplay = input.turnOffDisplay ?? defaults.turnOffDisplay ?? true;
   if (typeof turnOffDisplay !== 'boolean') throw new Error('关闭显示器设置必须是布尔值');
   const publicUrl = (input.publicUrl ?? defaults.publicUrl).trim();
@@ -49,9 +50,10 @@ function validatePassword(password) {
 
 /** Owns the listener and its persisted remote access grant. */
 export class WebUiController {
-  constructor({ adapter, config, credentials, power = createWindowsPower(), tls }) {
+  constructor({ adapter, config, credentials, power = createWindowsPower(), tls, wifi }) {
     this.adapter = adapter; this.config = { ...config }; this.credentials = credentials;
     this.tls = tls;
+    this.wifi = wifi;
     this.power = power;
     this.gateway = undefined; this.state = 'disabled'; this.error = undefined;
     this.queue = Promise.resolve(); this.disposed = false;
@@ -66,10 +68,11 @@ export class WebUiController {
       try {
         const record = await this.credentials.readRecord(ACCESS_KEY);
         if (record?.kind !== 'grant') return;
-        // Old cleartext public links cannot be advertised by the TLS listener.
         const previous = record.payload;
-        this.config = settings(/^http:/i.test(previous.publicUrl) ? { ...previous, publicUrl: '' } : previous, this.config);
-        this.saved = record.payload;
+        // Keep the existing password even if a legacy port blocks auto-start.
+        this.saved = previous;
+        // Old cleartext public links cannot be advertised by the TLS listener.
+        this.config = settings(/^http:/i.test(previous.publicUrl) ? { ...previous, publicUrl: '' } : previous, this.config, this.tls);
         if (this.saved.autoStart === true) {
           validatePassword(this.saved.password);
           await this.autoStart();
@@ -96,10 +99,64 @@ export class WebUiController {
       this.retry.unref();
     }
   }
+  // A host-controlled policy, never a value selected by an incoming request.
+  // Explicit TLS fixtures and ordinary non-DroidSpaces hosts keep fixed mode.
+  get followWifi() { return Boolean(this.wifi && !this.tls); }
+
+  async reconcileWifi() {
+    const session = this.wifiSession;
+    if (!session || this.disposed) return;
+    clearTimeout(this.wifiTimer);
+    let delay = this.wifi.interval;
+    try {
+      const network = this.wifi.current();
+      if (this.gateway?.server.listening && sameWifi(this.network, network) && Date.now() < this.renewAt) {
+        await this.gateway.refreshPublication();
+        return;
+      }
+      // Drop old clients, cookies and selection even on a mask-only change.
+      // Do not keep listening on the old LAN if issuing a new certificate fails.
+      const previous = this.gateway;
+      this.gateway = undefined; this.network = undefined; this.error = undefined;
+      this.state = 'waiting';
+      if (previous) await previous.close();
+      if (!network || this.disposed) return;
+      const isCurrent = () => !this.disposed && this.wifiSession === session && sameWifi(network, this.wifi.current());
+      if (!isCurrent()) return;
+      const tls = await this.wifi.identity(network.ip);
+      if (!isCurrent()) return;
+      const gateway = new WebUiGateway({
+        adapter: this.adapter, ...session, host: network.ip, tls: { ...tls, prefix: network.prefix }, isCurrent, publish: this.wifi.publish,
+        control: (body, admitRemote) => this.invoke(body, admitRemote),
+      });
+      try {
+        await gateway.listen();
+        if (!isCurrent()) { await gateway.close(); return; }
+      } catch (error) {
+        await gateway.close().catch(() => {});
+        throw error;
+      }
+      this.gateway = gateway; this.network = network; this.renewAt = tls.renewAt;
+      this.activeTurnOffDisplay = session.turnOffDisplay;
+      this.state = 'active';
+    } catch (error) {
+      this.state = 'error'; this.error = `Wi-Fi HTTPS: ${error.message}`;
+      if (error.code !== 'EADDRINUSE' && error.code !== 'EADDRNOTAVAIL') delay = 30_000;
+    } finally {
+      if (!this.disposed && this.wifiSession === session) {
+        this.wifiTimer = setTimeout(() => {
+          void this.run(() => this.reconcileWifi());
+        }, delay);
+        this.wifiTimer.unref();
+      }
+    }
+  }
   snapshot(password) {
     return {
       state: this.state,
-      host: this.gateway?.host ?? this.config.host,
+      ...(this.followWifi ? { wifiAuto: true, wifiFollowing: Boolean(this.wifiSession), wifiPrefix: this.network?.prefix,
+        wifiUrl: this.gateway?.wifiUrl, wifiNameUnavailable: Boolean(this.gateway?.wifi && !this.gateway.wifiUrl) } : {}),
+      host: this.gateway?.host ?? (this.followWifi ? '' : this.config.host),
       port: this.gateway?.port ?? this.config.port,
       publicUrl: this.gateway?.publicUrl ?? this.config.publicUrl,
       turnOffDisplay: this.gateway ? this.activeTurnOffDisplay : this.config.turnOffDisplay !== false,
@@ -129,7 +186,7 @@ export class WebUiController {
     });
   }
   async save(request) {
-    const next = settings(request, this.config);
+    const next = settings(request, this.config, this.tls);
     const { password: enteredPassword = '' } = request;
     const password = request.clearPassword === true ? '' : enteredPassword === '' ? this.saved?.password ?? '' : enteredPassword;
     if (password !== '') validatePassword(password);
@@ -139,19 +196,28 @@ export class WebUiController {
     const payload = { ...next, autoStart, password };
     await this.credentials.modifyRecord(ACCESS_KEY, async () => ({ kind: 'grant', payload }));
     this.saved = payload; this.config = next;
-    if (!this.gateway) { this.error = undefined; this.state = 'disabled'; }
+    if (!this.gateway && !this.wifiSession) { this.error = undefined; this.state = 'disabled'; }
     return this.snapshot();
   }
   async start(request) {
-    if (this.gateway) throw new Error('already-running');
+    if (this.gateway || this.wifiSession) throw new Error('already-running');
     clearTimeout(this.retry);
-    const next = settings(request, this.config);
+    const next = settings(request, this.config, this.tls);
     const password = request.password || this.saved?.password;
     if (password !== undefined && password !== '') validatePassword(password);
     this.state = 'starting'; this.error = undefined;
     let gateway;
     try {
       const probeKey = await loadProbeKey(this.credentials);
+      if (this.followWifi) {
+        // Keep the live password (including a manual, one-time generated one)
+        // across address changes. A saved edit applies only on the next start.
+        const activePassword = password || randomBytes(18).toString('base64url');
+        this.wifiSession = { ...next, password: activePassword, probeKey };
+        if (!this.saved) this.config = next;
+        await this.reconcileWifi();
+        return this.snapshot(password ? undefined : activePassword);
+      }
       gateway = new WebUiGateway({ adapter: this.adapter, ...next, password: password || undefined, probeKey, tls: this.tls,
         control: (body, admitRemote) => this.invoke(body, admitRemote),
       });
@@ -169,6 +235,8 @@ export class WebUiController {
   }
   async stop() {
     clearTimeout(this.retry);
+    clearTimeout(this.wifiTimer);
+    this.wifiSession = undefined; this.network = undefined;
     this.state = 'stopping';
     try {
       const powerStopped = this.power.stop();
@@ -181,6 +249,7 @@ export class WebUiController {
   dispose() {
     this.disposed = true;
     clearTimeout(this.retry);
+    clearTimeout(this.wifiTimer);
     void this.power.stop();
     return this.run(async () => { try { await this.stop(); } finally { await this.adapter.dispose(); } });
   }

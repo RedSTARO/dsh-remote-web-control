@@ -20,7 +20,7 @@ import { testTls } from './test-tls.mjs';
 
 const require = createRequire(import.meta.url);
 const fromController = createRequire(require.resolve('@deepseek-ai/dsh-api-session-controller'));
-const startWebUi = WebUiController.prototype.start;
+const initializeWebUi = WebUiController.prototype.initialize;
 export async function dependency(name, via) {
   const owner = via ? createRequire(fromController.resolve(`@deepseek-ai/dsh-${via}`)) : fromController;
   return import(pathToFileURL(owner.resolve(`@deepseek-ai/dsh-${name}`)).href);
@@ -35,11 +35,13 @@ export async function until(predicate, message = 'condition', timeoutMs = 3000) 
 }
 
 export async function hostFixture(t) {
-  // Exercise the real plugin/listener without changing this machine's power state.
-  t.mock.method(WebUiController.prototype, 'start', async function (...args) {
+  // Inject the private test identity and ephemeral port after public config validation,
+  // before loading a saved grant. Never bind the production port or change power state.
+  t.mock.method(WebUiController.prototype, 'initialize', function (...args) {
     this.power = { start() {}, stop() {} };
     this.tls = testTls;
-    return startWebUi.apply(this, args);
+    this.config.port = 0;
+    return initializeWebUi.apply(this, args);
   });
   const root = await mkdtemp(join(tmpdir(), 'dsh-real-host-'));
   const ctx = new Context();

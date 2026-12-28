@@ -17,7 +17,7 @@ const CONTROL_HEADERS = { 'content-type': 'application/json', 'x-dsh-remote-cont
 const LOOPBACK_SETTINGS = { host: '127.0.0.1', port: 0, publicUrl: '', turnOffDisplay: false };
 
 async function mountControl(f, settings = {}) {
-  const scope = f.ctx.plugin(Plugin, { ...LOOPBACK_SETTINGS, ...settings });
+  const scope = f.ctx.plugin(Plugin, { ...LOOPBACK_SETTINGS, ...settings, port: 3081 });
   await scope;
   if (scope.error) throw scope.error;
   return scope;

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { request as httpsRequest } from 'node:https';
 import { testTls } from './test-tls.mjs';
-import { lanAccess, validateLanIp } from '../plugin/lib/lan-tls.mjs';
+import { Config } from '../plugin/index.js';
+import { validateLanIp } from '../plugin/lib/lan-tls.mjs';
 import { WebUiController, ACCESS_KEY, INSTANCE_KEY } from '../plugin/lib/webui-controller.mjs';
 import { WebUiGateway } from '../plugin/lib/webui-gateway.mjs';
 
@@ -123,17 +124,49 @@ test('RemoteDSH HEAD probe proves the ASCII key without granting access', { time
 
 test('legacy wildcard settings select only the certified LAN origin on 3081', () => {
   const ip = '192.168.2.5';
-  const allowed = lanAccess(ip);
-  assert.ok(allowed('192.168.2.2'));
-  for (const client of ['192.168.3.2', '127.0.0.1', '198.18.0.1', '::1', undefined]) assert.equal(allowed(client), false);
   for (const host of ['::', '127.0.0.1', '0.0.0.0', '198.18.0.1', '192.168.2.5/24']) assert.throws(() => validateLanIp(host));
   for (const host of ['::', '0.0.0.0', ip]) {
     const gateway = new WebUiGateway({ host, port: 3081, tls: { ...testTls, ip } });
     assert.deepEqual(gateway.urls(), ['https://192.168.2.5:3081']);
     assert.deepEqual(gateway.connectionUrls(), gateway.urls());
+    for (const port of [0, 3082]) assert.throws(() => new WebUiGateway({ host, port, tls: { ...testTls, ip } }), /3081/u);
   }
   assert.throws(() => new WebUiGateway({ host: '192.168.2.6', port: 3081, tls: testTls }));
   assert.throws(() => new WebUiGateway({ host: '::', port: 3081, tls: testTls, publicUrl: 'http://remote.invalid' }));
+});
+
+test('public config, save and start require 3081 even for a loopback address in the request', async () => {
+  assert.equal(Config({}).port, 3081);
+  const controller = new WebUiController({ config: Config({ port: 3081 }) });
+  for (const port of [0, 3080, 3082, '3081', 65536]) {
+    assert.throws(() => Config({ port }), /3081/u);
+    for (const host of ['::', '0.0.0.0', '192.168.2.5', '127.0.0.1']) {
+      for (const action of ['save', 'start']) {
+        await assert.rejects(controller.invoke({ action, host, port, tls: { ip: '127.0.0.1' } }), /3081/u);
+      }
+    }
+  }
+  assert.equal(controller.snapshot().state, 'disabled');
+  assert.equal(controller.snapshot().settings.port, 3081);
+});
+
+test('an old port blocks auto-start without losing the saved password or rewriting the grant', async () => {
+  const password = 'test-only-password';
+  const payload = { ...Config({}), port: 0, password, autoStart: true };
+  const writes = [];
+  const controller = new WebUiController({ config: Config({}), credentials: {
+    async readRecord(key) { assert.equal(key, ACCESS_KEY); return { kind: 'grant', payload }; },
+    async modifyRecord(key, update) { writes.push([key, await update()]); },
+  } });
+  await controller.initialize();
+  const status = controller.snapshot();
+  assert.equal(status.state, 'error');
+  assert.match(status.error, /3081/u);
+  assert.equal(status.hasCustomPassword, true);
+  assert.deepEqual(status.urls, []);
+  assert.deepEqual(writes, []);
+  await controller.invoke({ action: 'save', port: 3081 });
+  assert.deepEqual(writes, [[ACCESS_KEY, { kind: 'grant', payload: { ...payload, port: 3081 } }]]);
 });
 
 test('RemoteDSH identity survives a listener restart, controller recreation and a password change', { timeout: 10000 }, async t => {
@@ -189,7 +222,7 @@ test('RemoteDSH identity survives a listener restart, controller recreation and 
 test('a slow old listener releases the same port to the HTTPS gateway on automatic startup', { timeout: 8000 }, async t => {
   const { gateway, origin } = await localGateway(t, {});
   const port = gateway.port;
-  const payload = { host: '0.0.0.0', port, password: 'test-password-switch', autoStart: true, publicUrl: '' };
+  const payload = { host: '127.0.0.1', port, password: 'test-password-switch', autoStart: true, publicUrl: '' };
   const controller = new WebUiController({ adapter: { dispose() {} }, config: {}, tls: testTls,
     credentials: { async readRecord(name) { return { kind: 'grant', payload: name === ACCESS_KEY ? payload : { probeKey: 'a'.repeat(64) } }; } },
     power: { start() {}, stop() {} },

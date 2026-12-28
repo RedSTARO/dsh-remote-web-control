@@ -14,8 +14,9 @@ after(() => {
   if (resolve(dir) !== dir || !dir.startsWith(join(tmpdir(), 'remotedsh-loopback-'))) throw Error('Bad fixture directory');
   rmSync(dir, { recursive: true, force: true });
 });
+export const testWifiName = 'remotedsh-123456abcdef.local';
 execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
   '-keyout', 'test.key', '-out', 'test.pem', '-days', '1', '-subj', '/CN=RemoteDSH tests',
-  '-addext', 'subjectAltName=IP:127.0.0.1', '-addext', 'extendedKeyUsage=serverAuth'], { cwd: dir, stdio: 'pipe' });
+  '-addext', `subjectAltName=IP:127.0.0.1,DNS:${testWifiName}`, '-addext', 'extendedKeyUsage=serverAuth'], { cwd: dir, stdio: 'pipe' });
 export const testTls = { ip: '127.0.0.1', cert: readFileSync(join(dir, 'test.pem')), key: readFileSync(join(dir, 'test.key')) };
 setDefaultCACertificates([...previous, testTls.cert.toString()]);

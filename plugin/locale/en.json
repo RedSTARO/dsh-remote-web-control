@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Remote web control",
-    "description": "Open this host’s full Web UI over LAN HTTPS. Provision a certificate and start remote access in Settings. The default port is 3081. Disabling disconnects clients. The password grants full host access."
+    "description": "Open the full Web UI over HTTPS and WSS on port 3081 from any reachable subnet. DroidSpaces follows Wi-Fi changes with a stable .local name. Provision a certificate and start in Settings. The password grants full host access."
   }
 }

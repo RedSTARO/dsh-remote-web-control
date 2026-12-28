@@ -1,8 +1,8 @@
 import { createServer } from 'node:https';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { lanAccess, loadLanTls } from './lan-tls.mjs';
+import { createHash, createHmac, randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto';
+import { loadLanTls } from './lan-tls.mjs';
 import { WebUiMux } from './webui-mux.mjs';
 import { listRemoteDirectories } from './remote-directories.mjs';
 import { CONTROL_PATH, ControlError, handleControl } from './control-route.mjs';
@@ -15,6 +15,14 @@ const MAX_LOGIN_BODY = 4096;
 const COOKIE = '__Host-dsh_remote_web';
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const DISCOVERY_HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
+
+export const LAN_PORT = 3081;
+export function validateListenerPort(host, port, tls) {
+  if (port === LAN_PORT) return;
+  // Only an injected loopback fixture can use temporary ports. loadLanTls rejects loopback.
+  if (host === '127.0.0.1' && tls?.ip === host && Number.isInteger(port) && port >= 0 && port <= 65535) return;
+  throw new Error(`内网 HTTPS 和 WSS 端口固定为 ${LAN_PORT}`);
+}
 
 export function isProbeKey(value) { return typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value); }
 function digest(value) { return createHash('sha256').update(String(value)).digest(); }
@@ -29,12 +37,21 @@ function cookieToken(header) {
 /** HTTPS adapter for the current Host. The authenticated user is this Host's owner. */
 export class WebUiGateway {
   #probeKey;
-  constructor({ adapter, host, port, publicUrl, password, control, probeKey = randomBytes(32).toString('hex'), tls = loadLanTls() }) {
+  constructor({ adapter, host, port, publicUrl, password, control, probeKey = randomBytes(32).toString('hex'), tls = loadLanTls(), isCurrent, publish }) {
     if (!isProbeKey(probeKey)) throw new TypeError('Invalid RemoteDSH probe key');
     // Migrate the old wildcard listener without advertising every mobile/VPN
     // interface or binding an address that is not in the certificate.
     if (!['0.0.0.0', '::', tls.ip].includes(host)) throw new Error('监听地址与内网 HTTPS 证书不匹配');
+    validateListenerPort(host, port, tls);
     this.adapter = adapter; this.host = tls.ip; this.port = port;
+    if (tls.localName && isCurrent) {
+      if (!/^remotedsh-[0-9a-f]{12}\.local$/u.test(tls.localName)
+          || !new X509Certificate(tls.cert).checkHost(tls.localName, { subject: 'never', wildcards: false })) {
+        throw new Error('Wi-Fi 名称与 HTTPS 证书不匹配');
+      }
+      this.wifi = { ip: tls.ip, prefix: tls.prefix, localName: tls.localName, isCurrent };
+      this.publish = publish;
+    }
     this.control = control;
     this.publicUrl = publicUrl;
     this.publicOrigin = publicUrl ? new URL(publicUrl).origin : undefined;
@@ -43,7 +60,6 @@ export class WebUiGateway {
     this.#probeKey = probeKey;
     this.sessions = new Map(); this.sockets = new Set(); this.tasks = new Set();
     this.mux = new WebUiMux({ adapter });
-    const allowed = lanAccess(tls.ip);
     this.server = createServer({ cert: tls.cert, key: tls.key, minVersion: 'TLSv1.2', handshakeTimeout: 8000,
       maxHeaderSize: 65536 }, (req, res) => {
       if (!this.hostAllowed(req)) { res.writeHead(421); res.end(); return; }
@@ -54,7 +70,9 @@ export class WebUiGateway {
       this.tasks.add(task); task.finally(() => this.tasks.delete(task));
     });
     this.server.prependListener('connection', socket => {
-      if (!allowed(socket.remoteAddress)) { socket.destroy(); return; }
+      // Reachable clients may sign in from any subnet. Only the local binding
+      // must still be current; HTTPS and WSS keep their authentication checks.
+      if (this.closing || (isCurrent && !isCurrent())) { socket.destroy(); return; }
       this.sockets.add(socket); socket.once('close', () => this.sockets.delete(socket));
       socket.on('error', () => socket.destroy());
     });
@@ -63,7 +81,8 @@ export class WebUiGateway {
       socket.on('error', () => socket.destroy());
       try {
         if (!this.hostAllowed(req)) return socket.destroy();
-        if (new URL(req.url ?? '/', this.origin).pathname !== '/api/remote.mux') return socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+        const target = new URL(req.url ?? '/', `https://${req.headers.host}`);
+        if (target.host !== req.headers.host || target.protocol !== 'https:' || target.pathname !== '/api/remote.mux') return socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         const session = this.getSession(req);
         if (!session) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         if (!this.originAllowed(req)) return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
@@ -80,19 +99,33 @@ export class WebUiGateway {
       this.server.listen(this.port, this.host, () => { this.server.off('error', fail); resolve(); });
     });
     this.port = this.server.address().port;
+    await this.refreshPublication();
     return this.urls();
   }
+  async refreshPublication() {
+    if (!this.publish || this.closing || this.publication?.active || Date.now() < (this.retryNameAt ?? 0) || !this.wifi.isCurrent()) return;
+    this.retryNameAt = Date.now() + 15_000;
+    try {
+      const publication = await this.publish(this.wifi);
+      if (this.closing || !this.wifi.isCurrent()) publication.close();
+      else this.publication = publication;
+    }
+    catch { /* Wi-Fi may forbid multicast. Keep serving the certified IP and retry independently. */ }
+  }
   get origin() { return new URL(`https://${this.host}:${this.port}`).origin; }
-  urls() { return [...new Set([this.publicUrl, this.origin].filter(Boolean))]; }
-  connectionUrls() { return this.host.startsWith('127.') ? [] : [this.origin]; }
+  get wifiUrl() { return this.publication?.active ? `https://${this.wifi.localName}:${this.port}` : undefined; }
+  urls() { return [...new Set([this.publicUrl, this.wifiUrl, this.origin].filter(Boolean))]; }
+  connectionUrls() { return this.host.startsWith('127.') ? [] : [this.wifiUrl, this.origin].filter(Boolean); }
   hostAllowed(req) {
-    return req.socket.encrypted === true && req.headers.host === new URL(this.origin).host;
+    return req.socket.encrypted === true && (req.headers.host === `${this.host}:${this.port}`
+      || Boolean(this.wifi && req.headers.host === `${this.wifi.localName}:${this.port}`));
   }
   get clients() { return this.sessions.size; }
   getSession(req) {
     const token = cookieToken(req.headers.cookie);
     const session = this.sessions.get(token);
-    if (session && Date.now() >= session.expires) { this.revokeSession(token); return undefined; }
+    if (!session || session.host !== req.headers.host) return undefined;
+    if (Date.now() >= session.expires) { this.revokeSession(token); return undefined; }
     return session;
   }
   // A result over HTTPS must use the Peer that received the event over WSS.
@@ -111,18 +144,19 @@ export class WebUiGateway {
   originAllowed(req) {
     const origin = req.headers.origin;
     if (origin === undefined) return true;
-    return origin === this.origin || origin === this.publicOrigin;
+    return origin === `https://${req.headers.host}` || (origin === this.publicOrigin && req.headers.host === `${this.host}:${this.port}`);
   }
-  setCookie(res) {
+  setCookie(req, res) {
     const token = secret();
     const timer = setTimeout(() => this.revokeSession(token), SESSION_MS);
     timer.unref();
-    this.sessions.set(token, { expires: Date.now() + SESSION_MS, timer, sockets: new Set() });
+    this.sessions.set(token, { host: req.headers.host, expires: Date.now() + SESSION_MS, timer, sockets: new Set() });
     res.setHeader('set-cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Secure; Max-Age=${String(SESSION_MS / 1000)}`);
   }
   async handle(req, res) {
-    const url = new URL(req.url ?? '/', this.origin);
-    if (url.origin !== this.origin) { res.writeHead(421); res.end(); return; }
+    const origin = `https://${req.headers.host}`;
+    const url = new URL(req.url ?? '/', origin);
+    if (url.origin !== origin) { res.writeHead(421); res.end(); return; }
     if (url.pathname === '/__remote-dsh/probe') {
       if (req.method !== 'HEAD') { res.writeHead(405, { ...DISCOVERY_HEADERS, allow: 'HEAD' }); res.end(); return; }
       const nonce = req.headers['x-remotedsh-nonce'];
@@ -154,10 +188,10 @@ export class WebUiGateway {
         res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(LOGIN('口令错误，请回到 Desktop 查看当前口令。')); return;
       }
-      this.setCookie(res); res.writeHead(303, { location: '/', 'cache-control': 'no-store' }); res.end(); return;
+      this.setCookie(req, res); res.writeHead(303, { location: '/', 'cache-control': 'no-store' }); res.end(); return;
     }
     if (url.pathname === '/__logout') {
-      this.revokeSession(cookieToken(req.headers.cookie));
+      if (this.getSession(req)) this.revokeSession(cookieToken(req.headers.cookie));
       res.writeHead(303, { location: '/__login', 'set-cookie': `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Secure; Max-Age=0` }); res.end(); return;
     }
     if (url.pathname === CONTROL_PATH && this.control) {
@@ -176,7 +210,7 @@ export class WebUiGateway {
       if (token !== null && (req.method === 'GET' || req.method === 'HEAD') && timingSafeEqual(digest(token), digest(this.password))) {
         const rest = new URLSearchParams(url.searchParams); rest.delete('token');
         const query = rest.toString();
-        this.setCookie(res);
+        this.setCookie(req, res);
         res.writeHead(303, { location: url.pathname + (query ? `?${query}` : ''), 'cache-control': 'no-store' }); res.end(); return;
       }
       if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/' || url.pathname === '/index.html')) {
@@ -269,9 +303,12 @@ export class WebUiGateway {
   }
   revokeNow() { for (const token of this.sessions.keys()) this.revokeSession(token); this.mux.revokeNow(); for (const socket of [...this.sockets]) socket.destroy(); }
   async close() {
+    this.closing = true;
+    this.publication?.close();
+    const closed = new Promise(resolve => this.server.close(() => resolve()));
     this.revokeNow();
     await this.mux.close();
-    await new Promise(resolve => this.server.close(() => resolve()));
+    await closed;
     await Promise.allSettled([...this.tasks]);
   }
 }

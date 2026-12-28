@@ -3,18 +3,28 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
+    const LAN_PORT = 3081;
     const dictionaries = {
       en: {
         title: 'Remote web control',
         intro: 'Open the Web UI of this same running Desktop Host in a browser. Remote access is off by default.',
         warning: 'Full owner access — not a safe or read-only mode',
-        authority: 'Anyone holding the password can use this Host with full owner permissions, including tools, files, terminals, plugins, settings and approvals. Remote access does not automatically make these operations safe or read-only. Share the password only with people you fully trust.',
+        authority: 'Any device that can reach port 3081 can open the sign-in page, regardless of its subnet. The password grants full owner permissions, including tools, files, terminals, plugins, settings and approvals. Share it only with people you fully trust.',
         listeningAt: 'Currently listening at', nextStart: 'Settings for the next start',
+        waiting: 'Waiting for Wi-Fi. Access will resume automatically. Stop to cancel.', wifi: 'Automatic Wi-Fi address (wlan0)',
+        retrying: 'Listener unavailable. Retrying automatically. Stop to cancel.',
+        wifiHelp: 'HTTPS and WSS follow the host’s Wi-Fi address on port 3081. The .local name may not resolve across subnets. Stop remote access before joining an untrusted network.',
+        wifiStable: 'Stable address · RemoteDSH 1.4', wifiDirect: 'Current Wi-Fi IP',
+        wifiReconnect: 'Use the .local address on networks that allow mDNS. After switching Wi-Fi, reopen it and sign in again. If the name does not resolve, use the current IP in a browser that trusts the host CA.',
+        wifiRemote: 'Long-press the RemoteDSH 1.4 icon, choose Change URL and save the stable address. If .local does not resolve, use the current HTTPS address above in a browser that trusts the host CA.',
+        wifiUnavailable: 'The .local name could not be published. Retrying automatically. In the meantime, use the IP in a browser that trusts the host CA.',
+        wifiRefresh: 'This page updates the Wi-Fi address automatically.',
+        wifiNext: 'Password and public URL changes apply on the next manual start, not when the Wi-Fi address changes.',
         nextStartHelp: 'Changes to the address, password and display take effect the next time remote access starts. Saving does not interrupt the current connection.',
         saved: 'Settings saved.', saving: 'Saving settings…', loadingStatus: 'Reading status…',
         hostOnly: 'Start or stop remote access from the host.',
-        portHelp: 'HTTPS and WSS share port 3081 by default. The listener uses the LAN IP in the certificate, even when the saved address is :: or 0.0.0.0.',
-        host: 'LAN address (certificate IPv4)', port: 'Port', publicUrl: 'Public URL (optional HTTPS origin)',
+        portHelp: `HTTPS and WSS use only port ${LAN_PORT}. The listener uses the LAN IP in the certificate, even when the saved address is :: or 0.0.0.0.`,
+        host: 'LAN address (certificate IPv4)', publicUrl: 'Public URL (optional HTTPS origin)',
         publicHelp: 'Leave blank for LAN access. Use a trusted certificate and an HTTPS URL without a path, query or fragment. Plain HTTP is not supported.',
         status: 'Status', refresh: 'Refresh status', unknown: 'Unknown', disabled: 'Disabled', starting: 'Starting', active: 'Active', stopping: 'Stopping', error: 'Error',
         start: 'Start remote Web UI', stop: 'Stop remote Web UI',
@@ -25,7 +35,7 @@ window.__ModuleLoader__.load({
         displayOff: 'Turn off the host display when remote access starts (Windows only)', displayOffHelp: 'Checked by default: starting remote access turns off the host display to save power; host input turns it back on and it does not turn off again. Unchecked: the host display stays on (overriding the Windows display timeout). Either way this Host is kept awake so remote access is not interrupted. Manual sleep, hibernation, shutdown and lid actions can still interrupt it.',
         saveHelp: 'Save to keep these settings across restarts. Auto-start requires a saved custom password. Without a custom password, manual start generates one.',
         manual: 'Status refreshes when this section opens and after actions, not continuously.',
-        failure: 'Operation failed', validation: 'Enter a bind address and a whole-number port from 0 to 65535.',
+        failure: 'Operation failed', validation: 'Enter a LAN address.',
         pickerTitle: 'Select a workspace folder', pickerHelp: 'Browse folders on the host running DSH, not on this device. You can also paste an absolute path, such as D:\\Projects.',
         pickerPath: 'Host folder path', pickerBrowse: 'Open path', pickerHome: 'Home folder', pickerUp: 'Parent folder',
         pickerLoading: 'Reading host folders…', pickerEmpty: 'No subfolders.', pickerTruncated: 'Only some subfolders are shown. Enter a full path to open a folder not listed here.',
@@ -38,13 +48,22 @@ window.__ModuleLoader__.load({
         title: '远程网页控制',
         intro: '在浏览器中打开同一个运行中的 Desktop Host 的 WebUI。默认关闭。',
         warning: '完整 owner 权限——不是安全或只读模式',
-        authority: '口令持有者拥有此 Host 的完整 owner 权限，可使用工具、文件、终端、插件、设置与审批等能力。远程访问不会自动变成安全或只读模式。请仅将口令交给完全信任的人。',
+        authority: '不限制来源网段，能连到主机 3081 端口的设备都能打开登录页。口令持有者拥有完整 owner 权限，可使用工具、文件、终端、插件、设置与审批等能力。请仅将口令交给完全信任的人。',
         listeningAt: '当前监听地址', nextStart: '下次开启时使用的设置',
+        waiting: '等待 Wi-Fi 分配内网地址。连接后自动恢复，点击“停止”可取消。', wifi: '自动跟随 Wi-Fi（wlan0）',
+        retrying: '监听失败，正在自动重试。点击“停止”可取消。',
+        wifiHelp: 'HTTPS 和 WSS 自动跟随主机 Wi-Fi 地址，端口固定为 3081。跨网段时 .local 名称可能无法解析。连接不可信的 Wi-Fi 前请停止远程访问。',
+        wifiStable: '固定入口 · RemoteDSH 1.4', wifiDirect: '当前 Wi-Fi 地址',
+        wifiReconnect: '网络支持 mDNS 时，换网后重新打开同一个 .local 地址并登录即可。如果无法解析，请用信任主机 CA 的浏览器打开当前 IP 地址。',
+        wifiRemote: '长按 RemoteDSH 1.4 图标，选择“更换网址”，填入固定入口并点“保存并连接”。若 .local 无法解析，请用信任主机 CA 的浏览器打开上方的 HTTPS 监听地址。',
+        wifiUnavailable: '暂时无法发布 .local 名称，正在自动重试。可先用信任主机 CA 的浏览器打开当前 IP 地址。',
+        wifiRefresh: '此页会自动更新 Wi-Fi 地址。',
+        wifiNext: '修改口令或公网 URL 后，下次重新开启远程访问时生效。切换 Wi-Fi 不会应用这些更改。',
         nextStartHelp: '地址、口令和熄屏设置在下次开启远程访问时生效。保存不会中断当前连接。',
         saved: '设置已保存。', saving: '正在保存设置…', loadingStatus: '正在读取状态…',
         hostOnly: '手动开启或停止远程访问，请在主机端操作。',
-        portHelp: 'HTTPS 和 WSS 默认共用 3081 端口。旧配置中的 :: 或 0.0.0.0 也只监听证书绑定的内网地址。',
-        host: '监听地址（证书对应的内网 IPv4）', port: '端口', publicUrl: '公网 URL（可选，仅 HTTPS）',
+        portHelp: `HTTPS 和 WSS 固定共用 ${LAN_PORT} 端口，无备用端口。旧配置中的 :: 或 0.0.0.0 也只监听证书绑定的内网地址。`,
+        host: '监听地址（证书对应的内网 IPv4）', publicUrl: '公网 URL（可选，仅 HTTPS）',
         publicHelp: '仅在内网使用时留空。其他入口必须是可信的 HTTPS 根地址，不含路径、查询或片段。不支持明文 HTTP。',
         status: '当前状态', refresh: '刷新状态', unknown: '未知', disabled: '已关闭', starting: '正在启动', active: '已开启', stopping: '正在停止', error: '错误',
         start: '开启远程 WebUI', stop: '停止远程 WebUI',
@@ -55,7 +74,7 @@ window.__ModuleLoader__.load({
         displayOff: '开启远程访问时关闭主机显示器（熄屏，仅 Windows）', displayOffHelp: '默认勾选：启动远程访问后约 3 秒自动关闭主机显示器以省电，主机端有输入会点亮显示器且不会再次自动熄屏。取消勾选：主机显示器保持常亮（覆盖系统显示器超时）。两种选择都会阻止系统自动休眠，避免中断远程访问。手动睡眠、休眠、关机或合盖仍可能中断。',
         saveHelp: '保存后设置在重启后仍然有效。自动开启需要保存自定义口令；未设置口令时，手动开启会生成随机口令。',
         manual: '打开此设置和操作后获取状态，不持续轮询。',
-        failure: '操作失败', validation: '请填写监听地址及 0–65535 范围内的整数端口。',
+        failure: '操作失败', validation: '请填写监听地址。',
         pickerTitle: '选择工作区目录', pickerHelp: '选择运行 DSH 的主机上的目录，而不是当前设备的目录。也可粘贴绝对路径，例如 D:\\Projects。',
         pickerPath: '主机目录路径', pickerBrowse: '打开路径', pickerHome: '主目录', pickerUp: '上一级',
         pickerLoading: '正在读取主机目录…', pickerEmpty: '没有子目录。', pickerTruncated: '仅显示部分子目录，可输入完整路径打开未列出的目录。',
@@ -216,12 +235,12 @@ window.__ModuleLoader__.load({
       const language = props.useLanguage(snapshot => snapshot.active);
       const t = key => props.translate(key);
       const [snapshot, setSnapshot] = React.useState(null);
+      const [statusStale, setStatusStale] = React.useState(false);
       const [operation, setOperation] = React.useState('');
       const busy = operation !== '';
       const [message, setMessage] = React.useState(null);
       const [saved, setSaved] = React.useState(false);
       const [host, setHost] = React.useState('::');
-      const [port, setPort] = React.useState('3081');
       const [publicUrl, setPublicUrl] = React.useState('');
       const [password, setPassword] = React.useState('');
       const [customPassword, setCustomPassword] = React.useState('');
@@ -245,6 +264,7 @@ window.__ModuleLoader__.load({
           if (mounted.current) {
             const { password: receivedPassword, ...status } = next;
             setSnapshot(status);
+            setStatusStale(false);
             if (next.state === 'disabled' || request.action === 'stop') setPassword('');
             else if (request.action === 'start') setPassword(receivedPassword || '');
             if (request.action !== 'status' || !dirty.current) {
@@ -253,7 +273,6 @@ window.__ModuleLoader__.load({
               setAutoStart(next.autoStart === true);
               setCustomPassword(''); setClearPassword(false);
               if (typeof settings.host === 'string') setHost(settings.host);
-              if (Number.isInteger(settings.port)) setPort(String(settings.port));
               if (typeof settings.publicUrl === 'string') setPublicUrl(settings.publicUrl);
               if (typeof settings.turnOffDisplay === 'boolean') setTurnOffDisplay(settings.turnOffDisplay);
             }
@@ -261,6 +280,7 @@ window.__ModuleLoader__.load({
           }
         } catch (error) {
           if (mounted.current) {
+            if (request.action === 'status') setStatusStale(true);
             if (error === signedOut) { dirty.current = false; setSnapshot(null); setCustomPassword(''); }
             setMessage({ action: request.action, error: error === signedOut ? signedOut : String(error?.message ?? error) });
           }
@@ -274,20 +294,47 @@ window.__ModuleLoader__.load({
         void call({ action: 'status' });
         return () => { mounted.current = false; };
       }, []);
+      // While the local settings page is open, update only the live status.
+      // Never overwrite edits, dismiss a save result, or block the Stop button.
+      const watching = !props.remote && snapshot?.wifiFollowing === true;
+      React.useEffect(() => {
+        if (!watching || busy) return;
+        let cancelled = false, timer;
+        const refresh = async () => {
+          try {
+            const { password: ignored, ...next } = await props.invoke({ action: 'status' });
+            if (cancelled || pending.current) return;
+            setSnapshot(next);
+            setStatusStale(false);
+            if (next.state === 'disabled') setPassword('');
+            setMessage(prev => prev?.action === 'status' ? null : prev);
+          } catch (error) {
+            if (!cancelled && !pending.current) {
+              setStatusStale(true);
+              setMessage({ action: 'status', error: String(error?.message ?? error) });
+            }
+          } finally {
+            if (!cancelled) timer = setTimeout(refresh, 4000);
+          }
+        };
+        timer = setTimeout(refresh, 4000);
+        return () => { cancelled = true; clearTimeout(timer); };
+      }, [watching, busy, props.invoke]);
       const submit = action => {
-        const number = Number(port);
-        if (!host.trim() || !/^\d+$/u.test(port) || !Number.isInteger(number) || number < 0 || number > 65535) {
+        if (!snapshot?.wifiAuto && !host.trim()) {
           setSaved(false); setMessage({ action, error: t('validation') }); return;
         }
-        return call({ action, host: host.trim(), port: number, publicUrl: publicUrl.trim(), turnOffDisplay,
+        return call({ action, ...(snapshot?.wifiAuto ? {} : { host: host.trim() }), port: LAN_PORT, publicUrl: publicUrl.trim(), turnOffDisplay,
           ...(action === 'save' ? { autoStart, clearPassword } : {}),
           ...(customPassword && !clearPassword ? { password: customPassword } : {}),
         });
       };
       const shell = [h('style', { key: 'style' }, styles), h('h2', { key: 'title' }, t('title'))];
-      const state = snapshot?.state || 'unknown';
-      const startable = state === 'disabled' || state === 'error';
-      const editable = !busy && (startable || state === 'active');
+      const unconfirmed = snapshot?.wifiAuto && statusStale;
+      const state = unconfirmed ? 'unknown' : snapshot?.state || 'unknown';
+      const retrying = state === 'error' && snapshot?.wifiFollowing;
+      const startable = state === 'disabled' || (state === 'error' && !retrying);
+      const editable = !busy && (startable || retrying || state === 'active' || state === 'waiting');
       const loginRequired = message?.error === signedOut;
       const statusError = message?.action === 'status' ? message.error : snapshot?.error;
       const actionError = message?.action === 'status' ? null : message?.error;
@@ -295,7 +342,7 @@ window.__ModuleLoader__.load({
       const field = (key, value, update, attributes = {}) => h('label', { className: 'rwc-field', key }, t(key), h('input', {
         ...attributes, value, disabled: !editable || Boolean(attributes.disabled), onChange: event => change(update)(event.target.value),
       }));
-      const urls = (snapshot?.urls || []).filter(url => {
+      const urls = (unconfirmed ? [] : snapshot?.urls || []).filter(url => {
         try { return new URL(url).protocol === 'https:'; } catch { return false; }
       });
       const listeningAt = typeof snapshot?.host === 'string' && Number.isInteger(snapshot.port)
@@ -304,25 +351,32 @@ window.__ModuleLoader__.load({
         props.remote ? null : h('p', null, t('intro')),
         h('div', { className: 'rwc-box rwc-warning' }, h('strong', null, t('warning')), h('p', null, t('authority'))),
         h('div', { className: 'rwc-box' }, h('h3', null, t('status')),
-          h('span', { role: 'status' }, t(operation === 'status' ? 'loadingStatus' : state)),
-          snapshot ? h('span', null, t('clients'), ': ', snapshot.clients ?? 0) : null,
-          state === 'active' && listeningAt ? h('span', null, t('listeningAt'), ': ', h('bdi', null, listeningAt)) : null,
+          h('span', { role: 'status', 'aria-atomic': true }, t(operation === 'status' ? 'loadingStatus' : retrying ? 'retrying' : state)),
+          snapshot?.wifiAuto ? h('strong', null, t('wifi'), !unconfirmed && snapshot.wifiPrefix ? ` · /${snapshot.wifiPrefix}` : '') : null,
+          snapshot && !unconfirmed ? h('span', null, t('clients'), ': ', snapshot.clients ?? 0) : null,
+          state === 'active' && listeningAt && (!snapshot?.wifiAuto || props.remote) ? h('span', null, t('listeningAt'), ': ', h('bdi', null, snapshot.wifiAuto ? `https://${listeningAt}` : listeningAt)) : null,
+          snapshot?.wifiAuto && !props.remote && state === 'active' ? urls.map(url => h('div', { key: url },
+            h('strong', null, url === snapshot.wifiUrl ? t('wifiStable') : url === `https://${listeningAt}` ? t('wifiDirect') : t('publicUrl')), ' ',
+            h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url))) : null,
+          snapshot?.wifiAuto && state === 'active' && snapshot.wifiNameUnavailable ? h('p', { role: 'alert' }, t('wifiUnavailable')) : null,
+          snapshot?.wifiAuto && props.remote && urls.includes(snapshot.wifiUrl) ? h('div', null, h('strong', null, t('wifiStable')), ' ', h('bdi', null, snapshot.wifiUrl)) : null,
+          snapshot?.wifiAuto && state === 'active' && snapshot.wifiUrl ? h('p', null, t(props.remote ? 'wifiRemote' : 'wifiReconnect')) : null,
+          snapshot?.wifiAuto ? h('p', null, t('wifiHelp')) : null,
           loginRequired ? h('div', { role: 'alert', className: 'rwc-error' }, t(message.action === 'save' ? 'saveSignedOut' : 'signedOut'), ' ', h('a', { href: '/__login' }, t('signInAgain'))) : alert(statusError),
-          h('button', { disabled: busy, onClick: () => call({ action: 'status' }) }, t('refresh')), h('p', null, t('manual'))),
+          h('button', { disabled: busy, onClick: () => call({ action: 'status' }) }, t('refresh')), h('p', null, t(watching ? 'wifiRefresh' : 'manual'))),
         loginRequired ? null : h('div', { className: 'rwc-box' },
-          state === 'active' ? h('h3', null, t('nextStart')) : null,
-          state === 'active' ? h('p', null, t('nextStartHelp')) : null,
+          state === 'active' || state === 'waiting' ? h('h3', null, t('nextStart')) : null,
+          state === 'active' || state === 'waiting' ? h('p', null, t(snapshot?.wifiAuto ? 'wifiNext' : 'nextStartHelp')) : null,
           props.remote ? h('p', null, t('hostOnly')) : null,
-          field('host', host, setHost, { autoComplete: 'off', spellCheck: false }),
-          field('port', port, setPort, { type: 'number', min: 0, max: 65535, step: 1 }),
-          h('p', null, t('portHelp')),
+          snapshot?.wifiAuto ? null : field('host', host, setHost, { autoComplete: 'off', spellCheck: false }),
+          snapshot?.wifiAuto ? null : h('p', null, t('portHelp')),
           field('publicUrl', publicUrl, setPublicUrl, { type: 'url', placeholder: 'https://remote.example.com', autoComplete: 'off', spellCheck: false }),
           h('p', null, t('publicHelp')),
           field('customPassword', customPassword, setCustomPassword, { type: 'password', autoComplete: 'new-password', minLength: 12, ...(clearPassword ? { placeholder: t('clearPassword') } : { placeholder: snapshot?.hasCustomPassword ? t('passwordSaved') : undefined }), disabled: clearPassword }),
           snapshot?.hasCustomPassword ? h('label', null, h('input', { type: 'checkbox', checked: clearPassword, disabled: !editable, onChange: event => change(checked => { setClearPassword(checked); if (checked) { setAutoStart(false); setCustomPassword(''); } })(event.target.checked) }), t('clearPassword')) : null,
           h('label', null, h('input', { type: 'checkbox', checked: autoStart, disabled: !editable || clearPassword, onChange: event => change(setAutoStart)(event.target.checked) }), t('autoStart')),
-          h('label', null, h('input', { type: 'checkbox', checked: turnOffDisplay, disabled: !editable, onChange: event => change(setTurnOffDisplay)(event.target.checked) }), t('displayOff')),
-          h('p', null, t('displayOffHelp')),
+          snapshot?.wifiAuto ? null : h('label', null, h('input', { type: 'checkbox', checked: turnOffDisplay, disabled: !editable, onChange: event => change(setTurnOffDisplay)(event.target.checked) }), t('displayOff')),
+          snapshot?.wifiAuto ? null : h('p', null, t('displayOffHelp')),
           h('p', null, t('saveHelp')),
           h('div', { className: 'rwc-actions' },
             h('button', { disabled: !editable, onClick: () => submit('save') }, t('save')),
@@ -331,7 +385,7 @@ window.__ModuleLoader__.load({
           h('span', { role: 'status' }, operation === 'save' ? t('saving') : saved ? t('saved') : null),
           alert(actionError),
           props.remote ? null : h('p', null, t('stopHelp'))),
-        !props.remote && urls.length ? h('div', { className: 'rwc-box' }, h('h3', null, t('urls')),
+        !props.remote && !snapshot?.wifiAuto && urls.length ? h('div', { className: 'rwc-box' }, h('h3', null, t('urls')),
           ...urls.map(url => h('a', { key: url, href: url, target: '_blank', rel: 'noopener noreferrer' }, url))) : null,
         password ? h('div', { className: 'rwc-box' }, h('label', { className: 'rwc-field' }, t('password'),
           h('textarea', { readOnly: true, rows: 2, value: password, 'aria-label': t('password'), autoComplete: 'off', spellCheck: false, onFocus: event => event.target.select() })),

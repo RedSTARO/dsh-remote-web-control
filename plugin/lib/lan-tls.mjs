@@ -1,4 +1,4 @@
-import { X509Certificate } from 'node:crypto';
+import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { BlockList, isIPv4 } from 'node:net';
 import { homedir } from 'node:os';
@@ -19,19 +19,25 @@ export function loadLanTls(directory = join(homedir(), '.config', 'remotedsh-htt
   const read = file => readFileSync(join(directory, file));
   const { ip } = JSON.parse(read('lan.json'));
   validateLanIp(ip);
-  const cert = read('server.pem');
+  return verifyLanTls(ip, read('server.pem'), read('server.key'), read('ca.pem'));
+}
+
+// The public root, unlike a DHCP lease or the leaf, is stable across renewals.
+// This is a name, not authentication: clients still verify the full certificate.
+export function wifiName(ca) {
+  const id = ca.fingerprint256.replaceAll(':', '').slice(0, 12).toLowerCase();
+  return `remotedsh-${id}.local`;
+}
+
+export function verifyLanTls(ip, cert, key, root, localName) {
+  validateLanIp(ip);
   const leaf = new X509Certificate(cert);
-  const ca = new X509Certificate(read('ca.pem'));
+  const ca = new X509Certificate(root);
   const now = Date.now();
-  if (!ca.ca || !leaf.checkIP(ip) || !leaf.verify(ca.publicKey) || leaf.ca
+  if (!ca.ca || !leaf.checkIP(ip) || !leaf.verify(ca.publicKey) || leaf.ca || !leaf.checkPrivateKey(createPrivateKey(key))
+      || (localName && (localName !== wifiName(ca) || !leaf.checkHost(localName, { subject: 'never', wildcards: false })))
       || [leaf, ca].some(c => now < Date.parse(c.validFrom) || now >= Date.parse(c.validTo))) {
     throw new Error('内网 HTTPS 证书无效、已过期或与配置的地址不匹配');
   }
-  return { ip, cert, key: read('server.key') };
-}
-
-export function lanAccess(ip) {
-  const allowed = new BlockList();
-  allowed.addSubnet(ip, 24);
-  return address => isIPv4(address) && allowed.check(address);
+  return { ip, cert, key, ...(localName ? { localName } : {}), expires: Math.min(Date.parse(leaf.validTo), Date.parse(ca.validTo)) };
 }

@@ -38,4 +38,4 @@ mv server.key.new server.key
 mv server.pem.new server.pem
 mv lan.json.new lan.json
 openssl x509 -in ca.pem -fingerprint -sha256 -noout
-printf 'RemoteDSH: https://%s:3081 (default port)\n' "$ip"
+printf 'RemoteDSH: https://%s:3081 (fixed port)\n' "$ip"
