@@ -73,9 +73,18 @@ export class WebUiGateway {
       maxHeaderSize: 65536 }, (req, res) => {
       if (!this.hostAllowed(req)) { res.writeHead(421); res.end(); return; }
       res.setHeader('permissions-policy', 'microphone=(self), camera=()');
-      const task = this.handle(req, res).catch(error => {
+      // An RPC may itself be waiting for HMR to unload this gateway. Drain the
+      // transport, not the Host operation, once the response has disconnected.
+      const controller = new AbortController();
+      const closed = new Promise(resolve => res.once('close', () => {
+        if (!res.writableEnded) controller.abort();
+        resolve();
+      }));
+      const handled = this.handle(req, res, controller.signal).catch(error => {
+        if (res.destroyed || this.closing) return;
         try { if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' }); res.end(String(error?.message ?? error)); } catch { res.destroy(); }
       });
+      const task = Promise.race([handled, closed]);
       this.tasks.add(task); task.finally(() => this.tasks.delete(task));
     });
     this.server.prependListener('connection', socket => {
@@ -105,7 +114,11 @@ export class WebUiGateway {
     await new Promise((resolve, reject) => {
       const fail = error => reject(error);
       this.server.once('error', fail);
-      this.server.listen(this.port, this.host, () => { this.server.off('error', fail); resolve(); });
+      // Node propagates the context of listen() to HTTPS and upgraded sockets,
+      // including listeners recreated on auto-start, retry or a Wi-Fi change.
+      const bind = () => this.server.listen(this.port, this.host, () => { this.server.off('error', fail); resolve(); });
+      if (this.adapter.registerListener) this.adapter.registerListener(bind);
+      else bind();
     });
     this.port = this.server.address().port;
     await this.refreshPublication();
@@ -162,7 +175,7 @@ export class WebUiGateway {
     this.sessions.set(token, { host: req.headers.host, expires: Date.now() + SESSION_MS, timer, sockets: new Set() });
     res.setHeader('set-cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Secure; Max-Age=${String(SESSION_MS / 1000)}`);
   }
-  async handle(req, res) {
+  async handle(req, res, signal) {
     const origin = `https://${req.headers.host}`;
     const url = new URL(req.url ?? '/', origin);
     if (url.origin !== origin) { res.writeHead(421); res.end(); return; }
@@ -192,6 +205,7 @@ export class WebUiGateway {
       let body = '';
       try { for await (const chunk of req) { body += chunk; if (body.length > MAX_LOGIN_BODY) throw new Error('body-too-large'); } }
       catch { res.writeHead(413); res.end(); return; }
+      if (this.closing || res.destroyed) return;
       const provided = new URLSearchParams(body).get('password') ?? '';
       if (!timingSafeEqual(digest(provided), digest(this.password))) {
         res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -245,31 +259,26 @@ export class WebUiGateway {
       return;
     }
     if (url.pathname === '/plugins/events') return this.sse(req, res);
-    if (url.pathname.startsWith('/api/')) return this.api(req, res, url, session);
-    return this.resource(req, res, url, session);
+    return this.forward(req, res, url, session, signal);
   }
-  async resource(req, res, url, session) {
-    if (!['GET', 'HEAD'].includes(req.method)) { res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return; }
-    const request = new Request(url, { method: req.method, headers: this.forwardHeaders(req) });
-    const response = await this.adapter.readResource(request, this.getPeer(session));
-    this.copyHeaders(res, response);
-    if (response.headers.get('content-type')?.includes('text/html')) res.setHeader('cache-control', 'no-store');
-    res.writeHead(response.status);
-    if (req.method === 'HEAD' || response.body === null) { res.end(); return; }
-    await this.pipe(response.body, res);
-  }
-  async api(req, res, url, session) {
-    const mode = this.adapter.requestBodyMode({ method: req.method, url });
-    const init = { method: req.method, headers: this.forwardHeaders(req) };
+  async forward(req, res, url, session, signal) {
+    const api = url.pathname.startsWith('/api/');
+    const init = { method: req.method, headers: this.forwardHeaders(req), signal };
     if (!['GET', 'HEAD'].includes(req.method)) {
+      if (!api) { res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return; }
+      const mode = this.adapter.requestBodyMode({ method: req.method, url });
       init.body = mode === 'streaming' ? Readable.toWeb(req) : await this.readBody(req);
       if (mode === 'streaming') init.duplex = 'half';
     }
     // The login may have been revoked while a buffered request body was arriving.
+    if (this.closing || res.destroyed) return;
     if (this.getSession(req) !== session) { res.writeHead(401); res.end('unauthorized'); return; }
     const request = new Request(url, init);
-    const response = await this.adapter.fetch(request, this.getPeer(session));
+    const peer = this.getPeer(session);
+    const response = await (api ? this.adapter.fetch(request, peer) : this.adapter.readResource(request, peer));
+    if (this.closing || res.destroyed) { await response.body?.cancel(); return; }
     this.copyHeaders(res, response);
+    if (!api && response.headers.get('content-type')?.includes('text/html')) res.setHeader('cache-control', 'no-store');
     res.writeHead(response.status);
     if (req.method === 'HEAD' || response.body === null) { res.end(); return; }
     await this.pipe(response.body, res);

@@ -20,7 +20,12 @@ export class WebUiMux {
       const json = (frame) => JSON.stringify(frame);
       const stop = () => {
         if (dead) return; dead = true;
-        for (const item of streams.values()) { item.inbox.fail(new Error('socket-closed')); item.control.abort(new Error('socket-closed')); }
+        for (const item of streams.values()) {
+          // An open/next blocked behind HMR cannot settle until teardown returns.
+          this.tasks.delete(item.task);
+          item.inbox.fail(new Error('socket-closed'));
+          item.control.abort(new Error('socket-closed'));
+        }
         streams.clear();
       };
       this.upgrades.add(stop);
@@ -40,6 +45,11 @@ export class WebUiMux {
           const task = (async () => {
             try {
               const iterable = await this.adapter.openStream(message.endpoint, message.payload, inbox, peer, control.signal);
+              if (dead) {
+                const iterator = iterable[Symbol.asyncIterator]?.() ?? iterable[Symbol.iterator]();
+                await iterator.return?.();
+                return;
+              }
               for await (const value of iterable) {
                 if (dead) break;
                 await send(value === undefined ? json({ type: 'item', streamId: message.streamId }) : json({ type: 'item', streamId: message.streamId, value }));
@@ -53,7 +63,8 @@ export class WebUiMux {
               }
             } finally { streams.delete(message.streamId); }
           })();
-          this.tasks.add(task);
+          item.task = task;
+          if (!dead) this.tasks.add(task);
           const settled = () => this.tasks.delete(task);
           void task.then(settled, settled);
           return;

@@ -45,6 +45,8 @@
 ## 工作原理
 
 - 插件在当前 Host 内用 `node:https` 直接监听，复用 `connection`、`webServer`、`typertGateway` 与 `clientModules`。没有明文代理后端。登录会话使用 `__Host-dsh_remote_web`，带 `Secure`、`HttpOnly`、`SameSite=Lax` 和 `Path=/`。每次登录有独立的 owner Peer。
+- 热更新时，网关关闭旧连接，不等触发此次重载的远程请求返回。若操作期间连接断开，请重新登录并确认插件状态，再决定是否重试。
+- 若 DSH `0.4.0-rc.1` 在热更新后持续报 `HMR transactions cannot be nested`，请参阅 [宿主补丁说明](https://github.com/RedSTARO/dsh-manifest#hmr-事务补丁)。网关只在宿主提供 `withoutTransaction` 时使用它隔离监听器，不会自动修改宿主。
 - 桌面窗口关闭通常只是隐藏到托盘，Host 仍在运行，因此远程入口保持可用；从托盘退出 Desktop 后入口随进程关闭。
 
 ## 开发与测试

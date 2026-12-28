@@ -10,6 +10,11 @@ export function createWebUiAdapter(ctx) {
     if (peers.has(peer)) table.push({ kind: 'global', name: '__DSH_REMOTE_WEB__', value: true });
   });
   return {
+    registerListener(register) {
+      // Only detach the TCP event source, never an RPC or a configuration write.
+      const hmr = ctx.get('hmr');
+      return typeof hmr?.withoutTransaction === 'function' ? hmr.withoutTransaction(register) : register();
+    },
     createPeer() {
       const peer = connection.createPeer({ principal: { kind: 'owner' }, interactions: 'answer' });
       peers.add(peer); return peer;
