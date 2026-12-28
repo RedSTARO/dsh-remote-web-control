@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, X509Certificate } from 'node:crypto';
 import { EventEmitter, on, once } from 'node:events';
 import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import { createWebUiAdapter } from '../plugin/lib/webui-adapter.mjs';
 import { WebUiController } from '../plugin/lib/webui-controller.mjs';
 import { WebUiGateway } from '../plugin/lib/webui-gateway.mjs';
 import * as Plugin from '../plugin/index.js';
-import { testTls } from './test-tls.mjs';
+import { testCa, testTls } from './test-tls.mjs';
 
 const CONTROL_PATH = '/remote-web-control/control';
 const CONTROL_HEADERS = { 'content-type': 'application/json', 'x-dsh-remote-control': '1' };
@@ -46,6 +47,8 @@ async function assertControlDenied(pendingResponse, status) {
   assert.equal(response.headers.get('set-cookie'), null);
   const { body } = await readControl(response);
   assert.equal(typeof body.error, 'string');
+  assert.equal(body.caCertificate, undefined);
+  assert.ok(!JSON.stringify(body).includes(testTls.caCertificate.derBase64));
   return body;
 }
 
@@ -113,6 +116,37 @@ async function signIn(origin, password) {
   return cookie;
 }
 
+test('host and signed-in remote status expose only the active public CA as DER, never TLS material or login secrets', { timeout: 20000 }, async t => {
+  const f = await hostFixture(t);
+  await mountControl(f);
+  const host = control(f.origin), status = { action: 'status' };
+  assert.equal((await host(status)).body.caCertificate, undefined);
+  const { body: started } = await host({ action: 'start' });
+  const [origin] = started.urls;
+  const cookie = await signIn(origin, started.password);
+  const remote = control(origin, { cookie, origin });
+  const id = createHash('sha256').update(testCa.raw).digest('hex').slice(0, 12);
+  const expected = { filename: `RemoteDSH-${id}-CA.cer`, fingerprint256: testCa.fingerprint256, derBase64: testCa.raw.toString('base64') };
+  assert.deepEqual(started.caCertificate, expected);
+  const forged = { filename: 'forged.cer', derBase64: 'ZmFrZQ==' };
+  for (const response of [await host(status), await remote({ ...status, caCertificate: forged }),
+    await remote({ action: 'save', caCertificate: forged, tls: { caCertificate: forged } })]) {
+    assert.equal(response.status, 200);
+    const { body } = response;
+    assert.deepEqual(body.caCertificate, expected);
+    const bytes = Buffer.from(body.caCertificate.derBase64, 'base64');
+    assert.deepEqual(bytes, testCa.raw);
+    const downloaded = new X509Certificate(bytes);
+    assert.equal(downloaded.ca, true);
+    assert.equal(new X509Certificate(testTls.cert).verify(downloaded.publicKey), true);
+    const json = JSON.stringify(body);
+    assert.doesNotMatch(json, /PRIVATE KEY|"(?:key|cert|tls|probeKey|password)"|"type":"Buffer"/u);
+    for (const value of [started.password, cookie, testTls.key.toString('base64')]) assert.ok(!json.includes(value));
+  }
+  assert.equal((await host({ action: 'stop' })).body.caCertificate, undefined);
+  assert.equal((await host(status)).body.caCertificate, undefined);
+});
+
 test('remote settings control checks login, origin, method, and the control header', { timeout: 20000 }, async t => {
   const f = await hostFixture(t);
   await mountControl(f);
@@ -130,6 +164,8 @@ test('remote settings control checks login, origin, method, and the control head
 
   const cookie = await signIn(origin, started.body.password);
   const signedIn = { ...CONTROL_HEADERS, cookie, origin };
+  await assertControlDenied(requestControl(origin, status, { ...signedIn, origin: 'https://cross-origin.example.invalid' }), 403);
+  await assertControlDenied(requestControl(origin, status, { cookie, origin }), 403);
   await assertControlDenied(requestControl(origin, save, { ...signedIn, origin: 'https://cross-origin.example.invalid' }), 403);
   await assertControlDenied(requestControl(origin, save, { cookie, origin, 'content-type': 'application/json' }), 403);
   await assertControlDenied(requestControl(origin, save, { ...signedIn, 'x-dsh-remote-control': '0' }), 403);
@@ -152,6 +188,7 @@ test('remote settings control checks login, origin, method, and the control head
   const logout = await request(origin, '/__logout', { cookie }, { redirect: 'manual' });
   assert.equal(logout.status, 303);
   await logout.text();
+  await assertControlDenied(requestControl(origin, status, signedIn), 401);
   await assertControlDenied(requestControl(origin, save, signedIn), 401);
   assert.deepEqual((await send(status)).body.settings, LOOPBACK_SETTINGS);
 });

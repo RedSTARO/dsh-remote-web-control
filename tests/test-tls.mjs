@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after } from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { verifyLanTls, wifiName } from '../plugin/lib/lan-tls.mjs';
 
 // The node:test worker alone trusts its ephemeral loopback fixture. No real
 // server identity, password, global insecure-TLS flags or OS trust changes.
@@ -14,9 +16,19 @@ after(() => {
   if (resolve(dir) !== dir || !dir.startsWith(join(tmpdir(), 'remotedsh-loopback-'))) throw Error('Bad fixture directory');
   rmSync(dir, { recursive: true, force: true });
 });
-export const testWifiName = 'remotedsh-123456abcdef.local';
-execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
-  '-keyout', 'test.key', '-out', 'test.pem', '-days', '1', '-subj', '/CN=RemoteDSH tests',
-  '-addext', `subjectAltName=IP:127.0.0.1,DNS:${testWifiName}`, '-addext', 'extendedKeyUsage=serverAuth'], { cwd: dir, stdio: 'pipe' });
-export const testTls = { ip: '127.0.0.1', cert: readFileSync(join(dir, 'test.pem')), key: readFileSync(join(dir, 'test.key')) };
-setDefaultCACertificates([...previous, testTls.cert.toString()]);
+const issue = args => execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', ...args],
+  { cwd: dir, stdio: 'pipe', timeout: 5000 });
+issue(['-keyout', 'ca.key', '-out', 'ca.pem', '-days', '2', '-subj', '/CN=RemoteDSH test CA',
+  '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0', '-addext', 'keyUsage=critical,keyCertSign,cRLSign']);
+const root = readFileSync(join(dir, 'ca.pem'));
+export const testCa = new X509Certificate(root);
+export const testWifiName = wifiName(testCa);
+// Verify a real LAN identity through the production path. Bind only its second,
+// loopback SAN for socket tests; production validation still rejects loopback.
+const ip = '192.168.2.5';
+issue(['-CA', 'ca.pem', '-CAkey', 'ca.key', '-keyout', 'test.key', '-out', 'test.pem', '-days', '1', '-subj', '/CN=RemoteDSH tests',
+  '-addext', `subjectAltName=IP:127.0.0.1,IP:${ip},DNS:${testWifiName}`, '-addext', 'extendedKeyUsage=serverAuth',
+  '-addext', 'basicConstraints=critical,CA:FALSE']);
+const identity = verifyLanTls(ip, readFileSync(join(dir, 'test.pem')), readFileSync(join(dir, 'test.key')), root);
+export const testTls = { ...identity, ip: '127.0.0.1' };
+setDefaultCACertificates([...previous, root.toString()]);

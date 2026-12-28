@@ -14,12 +14,24 @@ window.__ModuleLoader__.load({
         waiting: 'Waiting for Wi-Fi. Access will resume automatically. Stop to cancel.', wifi: 'Automatic Wi-Fi address (wlan0)',
         retrying: 'Listener unavailable. Retrying automatically. Stop to cancel.',
         wifiHelp: 'HTTPS and WSS follow the host’s Wi-Fi address on port 3081. The .local name may not resolve across subnets. Stop remote access before joining an untrusted network.',
-        wifiStable: 'Stable address · RemoteDSH 1.4', wifiDirect: 'Current Wi-Fi IP',
-        wifiReconnect: 'Use the .local address on networks that allow mDNS. After switching Wi-Fi, reopen it and sign in again. If the name does not resolve, use the current IP in a browser that trusts the host CA.',
-        wifiRemote: 'Long-press the RemoteDSH 1.4 icon, choose Change URL and save the stable address. If .local does not resolve, use the current HTTPS address above in a browser that trusts the host CA.',
-        wifiUnavailable: 'The .local name could not be published. Retrying automatically. In the meantime, use the IP in a browser that trusts the host CA.',
+        wifiStable: 'Stable address', wifiDirect: 'Current Wi-Fi IP',
+        wifiReconnect: 'After switching Wi-Fi, reopen the same .local address and sign in again. If the name does not resolve, use the current IP with the same host CA.',
+        wifiRemote: 'Long-press the RemoteDSH icon → Change URL, then open the device details to update its address.',
+        wifiUnavailable: 'The .local name could not be published. Retrying automatically. In the meantime, use the current IP with the same host CA.',
         wifiRefresh: 'This page updates the Wi-Fi address automatically.',
         wifiNext: 'Password and public URL changes apply on the next manual start, not when the Wi-Fi address changes.',
+        caTitle: 'This host’s CA certificate', caRemoteTitle: 'Host CA certificate', caDownload: 'Download certificate (.cer)', caFingerprint: 'SHA-256 fingerprint',
+        caTransfer: 'For each new host, download its public certificate from Settings on the trusted host itself and transfer it securely to your phone.',
+        caImport: 'On Android with RemoteDSH 1.5.0 or later, long-press the app icon → Change URL → Import certificate. Select the .cer file.',
+        caAddress: 'Check the host name and enter this HTTPS address in the import dialog, not under Original URLs:',
+        caVerify: 'Compare the full SHA-256 fingerprint on your phone with the host screen. Only if they match, check the box and tap Trust and save.',
+        caConnect: 'In the device list, tap Connect for this host and sign in with its password.',
+        caFallback: 'If .local does not resolve, open the device details and switch to the current Wi-Fi IP above.',
+        caStart: 'Start remote Web UI on the host to download its certificate. If it has not been issued yet, run sh provision.sh <LAN IPv4> in the plugin directory first.',
+        caWait: 'The certificate will be available when Wi-Fi reconnects and HTTPS starts.',
+        caRetrying: 'The host is retrying automatically. Check the error above. If no certificate has been issued, run sh provision.sh <LAN IPv4> in the plugin directory on the host.',
+        caRetry: 'The current certificate is unavailable. Refresh status or check HTTPS on the host.',
+        caFailed: 'Could not prepare the download. Try a current browser on the host.',
         nextStartHelp: 'Changes to the address, password and display take effect the next time remote access starts. Saving does not interrupt the current connection.',
         saved: 'Settings saved.', saving: 'Saving settings…', loadingStatus: 'Reading status…',
         hostOnly: 'Start or stop remote access from the host.',
@@ -53,12 +65,24 @@ window.__ModuleLoader__.load({
         waiting: '等待 Wi-Fi 分配内网地址。连接后自动恢复，点击“停止”可取消。', wifi: '自动跟随 Wi-Fi（wlan0）',
         retrying: '监听失败，正在自动重试。点击“停止”可取消。',
         wifiHelp: 'HTTPS 和 WSS 自动跟随主机 Wi-Fi 地址，端口固定为 3081。跨网段时 .local 名称可能无法解析。连接不可信的 Wi-Fi 前请停止远程访问。',
-        wifiStable: '固定入口 · RemoteDSH 1.4', wifiDirect: '当前 Wi-Fi 地址',
-        wifiReconnect: '网络支持 mDNS 时，换网后重新打开同一个 .local 地址并登录即可。如果无法解析，请用信任主机 CA 的浏览器打开当前 IP 地址。',
-        wifiRemote: '长按 RemoteDSH 1.4 图标，选择“更换网址”，填入固定入口并点“保存并连接”。若 .local 无法解析，请用信任主机 CA 的浏览器打开上方的 HTTPS 监听地址。',
-        wifiUnavailable: '暂时无法发布 .local 名称，正在自动重试。可先用信任主机 CA 的浏览器打开当前 IP 地址。',
+        wifiStable: '固定入口', wifiDirect: '当前 Wi-Fi 地址',
+        wifiReconnect: '换网后重新打开同一个 .local 地址并登录即可。若无法解析，请使用当前 IP 地址，仍需信任同一主机的 CA。',
+        wifiRemote: '要更新已保存的地址，请长按 RemoteDSH 图标，选择“更换网址”，再打开设备详情。',
+        wifiUnavailable: '暂时无法发布 .local 名称，正在自动重试。可先使用当前 IP 地址，仍需信任同一主机的 CA。',
         wifiRefresh: '此页会自动更新 Wi-Fi 地址。',
         wifiNext: '修改口令或公网 URL 后，下次重新开启远程访问时生效。切换 Wi-Fi 不会应用这些更改。',
+        caTitle: '本机 CA 证书', caRemoteTitle: '主机 CA 证书', caDownload: '下载证书 (.cer)', caFingerprint: 'SHA-256 指纹',
+        caTransfer: '每台主机需单独导入。首次连接请从可信主机的本地设置下载公开证书，通过可信渠道传到手机。',
+        caImport: '长按 RemoteDSH 图标 → 更换网址 → 导入证书（需 1.5.0 或更高版本），选择下载的 .cer 文件。',
+        caAddress: '在导入窗口确认主机名称，填入以下 HTTPS 地址，不要填到「原有网址」：',
+        caVerify: '对照主机屏幕核对手机上的完整 SHA-256 指纹，完全一致后勾选确认，点「信任并保存」。',
+        caConnect: '在设备列表中找到这台主机，点「连接」，用该主机的访问口令登录。',
+        caFallback: '若 .local 无法解析，请在设备详情中改用上方的当前 Wi-Fi 地址。',
+        caStart: '请在主机上开启远程 WebUI 后下载证书。若尚未签发，请先在插件目录运行 sh provision.sh <主机内网 IPv4>。',
+        caWait: 'Wi-Fi 连接恢复并开启 HTTPS 后即可下载证书。',
+        caRetrying: '主机正在自动重试，请检查上方的错误。若尚未签发证书，请在主机的插件目录运行 sh provision.sh <主机内网 IPv4>。',
+        caRetry: '暂时无法确认当前证书。请刷新状态，或在主机上检查 HTTPS 服务。',
+        caFailed: '无法准备下载，请在主机上使用新版浏览器重试。',
         nextStartHelp: '地址、口令和熄屏设置在下次开启远程访问时生效。保存不会中断当前连接。',
         saved: '设置已保存。', saving: '正在保存设置…', loadingStatus: '正在读取状态…',
         hostOnly: '手动开启或停止远程访问，请在主机端操作。',
@@ -234,6 +258,48 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', disabled: locked, onClick: cancel }, t('pickerCancel')),
           h('button', { type: 'button', className: 'rwc-picker-select', disabled: !canSelect, onClick: select }, t('pickerSelect')))));
     }
+    const certificateStyles = `
+      .rwc-ca{min-width:0;grid-template-columns:minmax(0,1fr)}
+      .rwc-ca .rwc-actions{align-items:center}
+      .rwc-ca a[download]{display:inline-flex;align-items:center;justify-content:center;min-height:36px;
+        padding-inline:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;
+        background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-weight:600}
+      .rwc-ca a[download]:is(:hover,:active){border-color:var(--dsw-alias-brand-primary)}
+      .rwc-ca code{min-width:0;overflow-wrap:anywhere;white-space:normal;line-height:1.6;
+        color:var(--dsw-alias-label-primary);-webkit-user-select:text;user-select:text}
+      .rwc-ca ol{margin:0;padding-inline-start:1.5em;line-height:1.6}
+      .rwc-ca li+li{margin-top:6px}
+      @media(pointer:coarse){.rwc-ca a[download]{min-height:48px}}
+    `;
+    function CertificateDownload({ certificate: { derBase64, filename }, t }) {
+      const [href, setHref] = React.useState();
+      React.useEffect(() => {
+        try {
+          const der = Uint8Array.from(atob(derBase64), byte => byte.charCodeAt(0));
+          const url = URL.createObjectURL(new Blob([der], { type: 'application/pkix-cert' }));
+          setHref(url);
+          return () => URL.revokeObjectURL(url);
+        } catch { setHref(null); }
+      }, [derBase64]);
+      if (href === null) return h('p', { role: 'alert', className: 'rwc-error' }, t('caFailed'));
+      return h('div', { className: 'rwc-actions' },
+        href && h('a', { href, download: filename }, t('caDownload')),
+        h('code', null, filename));
+    }
+    function CertificatePanel({ certificate, t, remote, unavailable, address, stable }) {
+      return h('div', { className: 'rwc-box rwc-ca' },
+        h('style', null, certificateStyles),
+        h('h3', null, t(remote ? 'caRemoteTitle' : 'caTitle')),
+        !certificate ? h('p', null, t(unavailable)) : h(React.Fragment, null,
+          h(CertificateDownload, { key: certificate.fingerprint256, certificate, t }),
+          h('div', { className: 'rwc-field' }, h('strong', null, t('caFingerprint')), h('code', { dir: 'ltr' }, certificate.fingerprint256)),
+          h('ol', null,
+            h('li', null, t('caTransfer')),
+            h('li', null, t('caImport')),
+            h('li', null, t('caAddress'), ' ', h('code', { dir: 'ltr' }, address)),
+            h('li', null, t('caVerify')),
+            h('li', null, t('caConnect'), stable && ` ${t('caFallback')}`))));
+    }
     const signedOut = Symbol('remote-web-control.signed-out');
     function Page(props) {
       const language = props.useLanguage(snapshot => snapshot.active);
@@ -368,6 +434,11 @@ window.__ModuleLoader__.load({
           snapshot?.wifiAuto ? h('p', null, t('wifiHelp')) : null,
           loginRequired ? h('div', { role: 'alert', className: 'rwc-error' }, t(message.action === 'save' ? 'saveSignedOut' : 'signedOut'), ' ', h('a', { href: '/__login' }, t('signInAgain'))) : alert(statusError),
           h('button', { disabled: busy, onClick: () => call({ action: 'status' }) }, t('refresh')), h('p', null, t(watching ? 'wifiRefresh' : 'manual'))),
+        snapshot && !loginRequired ? h(CertificatePanel, {
+          t, remote: props.remote, certificate: !statusStale && state === 'active' ? snapshot.caCertificate : undefined,
+          unavailable: statusStale ? 'caRetry' : retrying ? 'caRetrying' : state === 'waiting' ? 'caWait' : state === 'disabled' ? 'caStart' : 'caRetry',
+          address: snapshot.wifiUrl || `https://${listeningAt}`, stable: Boolean(snapshot.wifiUrl),
+        }) : null,
         loginRequired ? null : h('div', { className: 'rwc-box' },
           state === 'active' || state === 'waiting' ? h('h3', null, t('nextStart')) : null,
           state === 'active' || state === 'waiting' ? h('p', null, t(snapshot?.wifiAuto ? 'wifiNext' : 'nextStartHelp')) : null,

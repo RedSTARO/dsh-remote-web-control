@@ -53,6 +53,7 @@ export class WebUiGateway {
     if (!['0.0.0.0', '::', tls.ip].includes(host)) throw new Error('监听地址与内网 HTTPS 证书不匹配');
     validateListenerPort(host, port, tls);
     this.adapter = adapter; this.host = tls.ip; this.port = port;
+    this.caCertificate = tls.caCertificate;
     if (tls.localName && isCurrent) {
       if (!/^remotedsh-[0-9a-f]{12}\.local$/u.test(tls.localName)
           || !new X509Certificate(tls.cert).checkHost(tls.localName, { subject: 'never', wildcards: false })) {

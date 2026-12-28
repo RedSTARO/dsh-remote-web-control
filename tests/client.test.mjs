@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/with-selector.js';
+import { testCa, testTls } from './test-tls.mjs';
 
 // Run the distributed ModuleLoader factory with real React. Selector binding models
 // ui-renderer bind.ts; this tests subscription behavior, not browser/DOM appearance.
@@ -38,7 +40,7 @@ async function fixture(t, { active = 'zh', remote = false, respond, listDirector
     const reply = await (respond?.(request, calls.length) ?? { state: 'disabled', host: '0.0.0.0', port: 3081, publicUrl: '', urls: [], clients: 0 });
     return { ok: reply.ok ?? true, status: reply.status ?? 200, async json() { return reply.body ?? reply; } };
   };
-  runInNewContext(source, { window, fetch, URL, URLSearchParams, AbortController, ...timers });
+  runInNewContext(source, { window, fetch, URL, URLSearchParams, AbortController, atob, Blob, ...timers });
   assert.equal(module.id, '@local/dsh-remote-web-control');
   const plugin = module.factory(name => { assert.equal(name, 'react'); return React; });
   assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale']);
@@ -122,6 +124,91 @@ const active = { ...disabled, state: 'active', urls: ['https://192.168.2.5:3081/
 const wifiUrl = 'https://remotedsh-123456abcdef.local:3081';
 const wifiStatus = { ...active, host: '10.42.0.10', wifiAuto: true, wifiFollowing: true, wifiPrefix: 23,
   wifiUrl, urls: [wifiUrl, 'https://10.42.0.10:3081'] };
+
+test('host settings download the exact CA as a named DER blob, then release it on stale status, stop and unmount', async t => {
+  const { caCertificate } = testTls;
+  const online = { ...active, host: '192.168.2.5', caCertificate };
+  let current = disabled;
+  const f = await fixture(t, { respond(request) {
+    if (request.action === 'start') current = online;
+    if (request.action === 'stop') current = disabled;
+    return current;
+  } });
+  const download = () => f.root.root.findAllByType('a').find(a => a.props.download);
+  assert.equal(download(), undefined);
+  assert.match(f.text(), /provision\.sh/u);
+  await f.click('开启远程 WebUI');
+  const { href, download: filename } = download().props;
+  assert.match(href, /^blob:/u);
+  assert.equal(filename, caCertificate.filename);
+  assert.match(filename, /^RemoteDSH-[0-9a-f]{12}-CA\.cer$/u);
+  const blob = resolveObjectURL(href);
+  assert.equal(blob.type, 'application/pkix-cert');
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()), testCa.raw);
+  assert.ok(f.root.root.findAllByType('code').some(code => code.children[0] === testCa.fingerprint256));
+  assert.ok(!f.text().includes(caCertificate.derBase64));
+  assert.match(f.text(), /长按 RemoteDSH 图标 → 更换网址 → 导入证书/u);
+  assert.match(f.text(), /对照主机屏幕/u);
+  assert.match(f.text(), /https:\/\/192\.168\.2\.5:3081/u);
+  await f.click('刷新状态');
+  assert.equal(download().props.href, href, 'polling the same identity must not interrupt a download');
+  current = { ok: false, status: 503, body: { error: 'offline' } };
+  await f.click('刷新状态');
+  assert.equal(download(), undefined);
+  assert.equal(resolveObjectURL(href), undefined);
+  current = online;
+  await f.click('刷新状态');
+  const next = download().props.href;
+  await f.click('停止远程 WebUI');
+  assert.equal(download(), undefined);
+  assert.equal(resolveObjectURL(next), undefined);
+  await f.click('开启远程 WebUI');
+  const last = download().props.href;
+  t.after(() => assert.equal(resolveObjectURL(last), undefined));
+});
+
+test('signed-in remote settings offer the stable URL, localize certificate instructions and drop the blob on 401', async t => {
+  let current = { ...wifiStatus, caCertificate: testTls.caCertificate };
+  const f = await fixture(t, { remote: true, respond: () => current });
+  const link = f.root.root.findByType('a');
+  const { href } = link.props;
+  assert.equal(link.props.download, testTls.caCertificate.filename);
+  assert.deepEqual(Buffer.from(await resolveObjectURL(href).arrayBuffer()), testCa.raw);
+  assert.ok(f.root.root.findAllByType('code').some(code => code.children[0] === wifiUrl));
+  assert.match(f.text(), /可信主机的本地设置/u);
+  assert.match(f.text(), /不要填到「原有网址」/u);
+  assert.match(f.text(), /勾选确认，点「信任并保存」/u);
+  assert.match(f.text(), /设备列表中找到这台主机，点「连接」，用该主机的访问口令登录/u);
+  assert.match(f.text(), /在设备详情中改用上方的当前 Wi-Fi 地址/u);
+  await f.language('en');
+  assert.match(f.text(), /Import certificate/u);
+  assert.match(f.text(), /SHA-256 fingerprint/u);
+  assert.match(f.text(), /check the box and tap Trust and save/u);
+  assert.match(f.text(), /device list, tap Connect for this host and sign in/u);
+  assert.match(f.text(), /open the device details and switch/u);
+  assert.equal(f.root.root.findByType('a').props.href, href);
+  assert.deepEqual(f.calls.map(call => call.request), [{ action: 'status' }]);
+  current = { ok: false, status: 401 };
+  await f.click('Refresh status');
+  assert.equal(f.root.root.findByType('a').props.href, '/__login');
+  assert.equal(resolveObjectURL(href), undefined);
+  assert.ok(!f.text().includes(testCa.fingerprint256));
+});
+
+test('waiting and retrying Wi-Fi states never prompt users to press the disabled Start button', async t => {
+  let current = { ...disabled, state: 'waiting', wifiAuto: true, wifiFollowing: true };
+  const f = await fixture(t, { respond: () => current, timers: { setTimeout, clearTimeout } });
+  assert.match(f.text(), /Wi-Fi 连接恢复并开启 HTTPS 后即可下载证书/u);
+  assert.equal(f.button('开启远程 WebUI').props.disabled, true);
+  current = { ...current, state: 'error', error: 'Wi-Fi HTTPS: no certificate' };
+  await f.click('刷新状态');
+  assert.match(f.text(), /主机正在自动重试/u);
+  assert.doesNotMatch(f.text(), /请在主机上开启远程 WebUI/u);
+  assert.equal(f.button('开启远程 WebUI').props.disabled, true);
+  await f.language('en');
+  assert.match(f.text(), /host is retrying automatically/u);
+  assert.doesNotMatch(f.text(), /Start remote Web UI on the host/u);
+});
 
 test('local Wi-Fi status updates automatically without losing a draft or offering stale links', async t => {
   let pending, reply = wifiStatus;

@@ -152,8 +152,10 @@ export class WebUiController {
     }
   }
   snapshot(password) {
+    const caCertificate = this.state === 'active' && this.gateway?.server.listening ? this.gateway.caCertificate : undefined;
     return {
       state: this.state,
+      ...(caCertificate ? { caCertificate } : {}),
       ...(this.followWifi ? { wifiAuto: true, wifiFollowing: Boolean(this.wifiSession), wifiPrefix: this.network?.prefix,
         wifiUrl: this.gateway?.wifiUrl, wifiNameUnavailable: Boolean(this.gateway?.wifi && !this.gateway.wifiUrl) } : {}),
       host: this.gateway?.host ?? (this.followWifi ? '' : this.config.host),

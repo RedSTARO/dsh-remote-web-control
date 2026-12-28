@@ -218,6 +218,7 @@ test('controller follows address, mask, link and disconnects, leaving no old gat
   t.after(() => ctrl.dispose());
   const start = await ctrl.invoke({ action: 'start' });
   assert.equal(start.state, 'waiting');
+  assert.equal(start.caCertificate, undefined);
   assert.equal(start.host, '');
   assert.ok(start.password);
   async function move(next) {
@@ -229,6 +230,7 @@ test('controller follows address, mask, link and disconnects, leaving no old gat
   const first = await move(original);
   assert.equal(first.wifiUrl, `https://${localName}:3081`);
   assert.equal(first.state, 'active');
+  assert.deepEqual(first.caCertificate, testTls.caCertificate);
   assert.equal(first.password, undefined);
   assert.equal(ctrl.gateway.password, start.password);
   const before = ctrl.gateway;
@@ -236,6 +238,7 @@ test('controller follows address, mask, link and disconnects, leaving no old gat
   assert.equal(ctrl.gateway, before);
   const switched = await move(wifi);
   assert.equal(switched.wifiUrl, first.wifiUrl);
+  assert.deepEqual(switched.caCertificate, first.caCertificate);
   assert.deepEqual(switched.urls, [first.wifiUrl, `https://${ip}:3081`]);
   assert.equal(switched.wifiPrefix, 23);
   assert.equal(ctrl.gateway.password, start.password);
@@ -248,9 +251,11 @@ test('controller follows address, mask, link and disconnects, leaving no old gat
   await move({ ...wifi, prefix: 24, link: '23:3' });
   assert.notEqual(ctrl.gateway, sameIp);
   assert.equal((await move(undefined)).state, 'waiting');
+  assert.equal(ctrl.snapshot().caCertificate, undefined);
   assert.deepEqual(ctrl.snapshot().urls, []);
   fail = true;
   assert.equal((await move(wifi)).state, 'error');
+  assert.equal(ctrl.snapshot().caCertificate, undefined);
   assert.equal(ctrl.gateway, undefined);
   fail = false;
   whileSigning = () => { network = original; };

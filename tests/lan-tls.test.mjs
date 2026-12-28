@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSecureContext } from 'node:tls';
 import { X509Certificate } from 'node:crypto';
-import { loadLanTls, wifiName } from '../plugin/lib/lan-tls.mjs';
+import { loadLanTls, verifyLanTls, wifiName } from '../plugin/lib/lan-tls.mjs';
 import { wifiTls } from '../plugin/lib/wifi.mjs';
 
 test('provisioning reuses the dedicated CA, binds the right SAN and fails closed', { timeout: 15000 }, t => {
@@ -18,8 +18,8 @@ test('provisioning reuses the dedicated CA, binds the right SAN and fails closed
     rmSync(dir, { recursive: true, force: true });
   });
   const ip = '192.168.2.5';
-  const issue = () => execFileSync('sh', [fileURLToPath(new URL('../plugin/provision.sh', import.meta.url)), ip], {
-    env: { ...process.env, REMOTEDSH_TLS_DIR: dir }, stdio: 'pipe', timeout: 6000,
+  const issue = (directory = dir) => execFileSync('sh', [fileURLToPath(new URL('../plugin/provision.sh', import.meta.url)), ip], {
+    env: { ...process.env, REMOTEDSH_TLS_DIR: directory }, stdio: 'pipe', timeout: 6000,
   });
   assert.throws(() => loadLanTls(dir));
   issue();
@@ -27,10 +27,23 @@ test('provisioning reuses the dedicated CA, binds the right SAN and fails closed
   const first = loadLanTls(dir);
   assert.equal(first.ip, ip);
   assert.ok(createSecureContext(first));
+  const der = readFileSync(join(dir, 'RemoteDSH-LAN-CA.cer'));
+  assert.deepEqual(Buffer.from(first.caCertificate.derBase64, 'base64'), der);
+  assert.equal(first.caCertificate.fingerprint256, new X509Certificate(der).fingerprint256);
+  // A PEM bundle is not a download. Extra blocks must never enter the DER.
+  const bundle = Buffer.concat([root, first.key]);
+  assert.deepEqual(verifyLanTls(ip, first.cert, first.key, bundle).caCertificate, first.caCertificate);
+  const other = join(dir, 'other');
+  issue(other);
+  const independent = loadLanTls(other);
+  assert.notEqual(independent.caCertificate.filename, first.caCertificate.filename);
+  assert.notEqual(independent.caCertificate.fingerprint256, first.caCertificate.fingerprint256);
+  assert.throws(() => verifyLanTls(ip, first.cert, first.key, readFileSync(join(other, 'ca.pem'))), /证书/u);
   issue();
   const second = loadLanTls(dir);
   assert.deepEqual(readFileSync(join(dir, 'ca.pem')), root);
   assert.notDeepEqual(second.cert, first.cert);
+  assert.deepEqual(second.caCertificate, first.caCertificate);
   assert.ok(createSecureContext(second));
   writeFileSync(join(dir, 'lan.json'), JSON.stringify({ ip: '192.168.2.6' }));
   assert.throws(() => loadLanTls(dir), /证书/);
@@ -62,6 +75,7 @@ test('Wi-Fi migrates old IP-only leaves and reissues for a different address wit
   const changed = await wifiTls(next, dir);
   const leaf = new X509Certificate(changed.cert);
   assert.equal(changed.localName, expected);
+  assert.deepEqual(changed.caCertificate, original.caCertificate);
   assert.ok(leaf.verify(ca.publicKey));
   assert.equal(leaf.checkHost(expected), expected);
   assert.equal(leaf.checkIP(next), next);

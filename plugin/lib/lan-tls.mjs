@@ -24,9 +24,12 @@ export function loadLanTls(directory = join(homedir(), '.config', 'remotedsh-htt
 
 // The public root, unlike a DHCP lease or the leaf, is stable across renewals.
 // This is a name, not authentication: clients still verify the full certificate.
+function caId(ca) {
+  return ca.fingerprint256.replaceAll(':', '').slice(0, 12).toLowerCase();
+}
+
 export function wifiName(ca) {
-  const id = ca.fingerprint256.replaceAll(':', '').slice(0, 12).toLowerCase();
-  return `remotedsh-${id}.local`;
+  return `remotedsh-${caId(ca)}.local`;
 }
 
 export function verifyLanTls(ip, cert, key, root, localName) {
@@ -39,5 +42,12 @@ export function verifyLanTls(ip, cert, key, root, localName) {
       || [leaf, ca].some(c => now < Date.parse(c.validFrom) || now >= Date.parse(c.validTo))) {
     throw new Error('内网 HTTPS 证书无效、已过期或与配置的地址不匹配');
   }
-  return { ip, cert, key, ...(localName ? { localName } : {}), expires: Math.min(Date.parse(leaf.validTo), Date.parse(ca.validTo)) };
+  // Export only this verified certificate's DER, never the PEM file (which may
+  // contain additional blocks) or an identity read again after a rotation.
+  const caCertificate = Object.freeze({
+    filename: `RemoteDSH-${caId(ca)}-CA.cer`,
+    fingerprint256: ca.fingerprint256,
+    derBase64: ca.raw.toString('base64'),
+  });
+  return { ip, cert, key, caCertificate, ...(localName ? { localName } : {}), expires: Math.min(Date.parse(leaf.validTo), Date.parse(ca.validTo)) };
 }
