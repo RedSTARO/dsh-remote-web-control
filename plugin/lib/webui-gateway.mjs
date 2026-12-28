@@ -8,8 +8,17 @@ import { listRemoteDirectories } from './remote-directories.mjs';
 import { CONTROL_PATH, ControlError, handleControl } from './control-route.mjs';
 
 const LOGIN = (error = '') => `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>远程网页控制</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px system-ui;background:#0f1115;color:#e6e8ee}form{width:min(360px,86vw);display:grid;gap:14px;background:#171a21;padding:28px;border-radius:16px;border:1px solid #2a2f3a}h1{font-size:20px;margin:0}p{margin:0;color:#9aa1b2;font-size:14px}input,button{font:inherit;padding:10px 12px;border-radius:9px;border:1px solid #333a48;background:#0f1115;color:inherit}button{background:#3b6cf6;border-color:#3b6cf6;cursor:pointer}.err{color:#ff6b6b;font-size:13px}</style>
-<h1>远程网页控制</h1><p>请输入远程访问口令。</p><form method="post" action="/__login"><input name="password" type="password" autofocus autocomplete="current-password" placeholder="访问口令" required>${error ? `<span class="err">${error}</span>` : ''}<button type="submit">进入</button></form></html>`;
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;font:16px system-ui;background:#0f1115;color:#e6e8ee}
+form{width:min(418px,calc(100vw - 32px));min-width:0;display:grid;gap:14px;background:#171a21;padding:clamp(16px,5vw,28px);border-radius:16px;border:1px solid #2a2f3a}
+h1{font-size:20px;margin:0}label{color:#c0c5d1;font-size:14px}
+input,button{font:inherit;min-width:0;width:100%;min-height:46px;padding:10px 12px;border-radius:9px;border:1px solid #697388;background:#0f1115;color:inherit}
+button{background:#2956d4;color:white;border-color:#5480fa;cursor:pointer}:focus-visible{outline:2px solid #93b5ff;outline-offset:3px}
+.err{color:#ff9191;font-size:14px}</style>
+<form method="post" action="/__login"><h1>远程网页控制</h1><label for="passphrase">远程访问口令</label>
+<input id="passphrase" name="password" type="password" autofocus autocomplete="current-password" required${error ? ' aria-invalid="true" aria-describedby="problem"' : ''}>
+${error ? `<span class="err" id="problem" role="alert">${error}</span>` : ''}<button type="submit">进入</button></form></html>`;
 
 const MAX_LOGIN_BODY = 4096;
 const COOKIE = '__Host-dsh_remote_web';
@@ -186,7 +195,7 @@ export class WebUiGateway {
       const provided = new URLSearchParams(body).get('password') ?? '';
       if (!timingSafeEqual(digest(provided), digest(this.password))) {
         res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(LOGIN('口令错误，请回到 Desktop 查看当前口令。')); return;
+        res.end(LOGIN('口令错误，请核对主机设置的远程访问口令。')); return;
       }
       this.setCookie(req, res); res.writeHead(303, { location: '/', 'cache-control': 'no-store' }); res.end(); return;
     }

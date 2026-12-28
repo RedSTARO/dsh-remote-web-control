@@ -290,9 +290,15 @@ test('the real Host GUI is served through a password listener and stays closed u
   assert.equal((await request(origin, '/plugins/events')).status, 401);
 
   const loginPage = await request(origin, '/__login');
-  assert.equal(loginPage.status, 200); assert.match(await loginPage.text(), /访问口令/u);
+  assert.equal(loginPage.status, 200);
+  const page = await loginPage.text();
+  assert.match(page, /<label for="passphrase">远程访问口令<\/label>/u);
+  assert.match(page, /<input id="passphrase"[^>]+autocomplete="current-password"/u);
+  assert.match(page, /box-sizing:border-box/u);
+  assert.match(page, /calc\(100vw - 32px\)/u);
   const wrong = await request(origin, '/__login', {}, { method: 'POST', body: 'password=nope', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
   assert.equal(wrong.status, 401);
+  assert.match(await wrong.text(), /role="alert">口令错误/u);
 
   const login = await request(origin, '/__login', { 'content-type': 'application/x-www-form-urlencoded' }, { method: 'POST', body: `password=${encodeURIComponent(started.body.password)}`, redirect: 'manual' });
   assert.equal(login.status, 303); const cookie = cookieOf(login); assert.ok(cookie);
@@ -466,5 +472,6 @@ test('mux relays duplex uplink items and ends the stream', { timeout: 10000 }, a
   while (!frames.some(frame => frame.type === 'end') && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(received, [{ hello: 'world' }]);
   assert.ok(frames.some(frame => frame.type === 'end' && frame.streamId === 'echo'));
+  assert.equal(gateway.mux.tasks.size, 0, 'settled streams have no lifetime beyond the end frame');
   ws.terminate();
 });

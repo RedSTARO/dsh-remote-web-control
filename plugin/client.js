@@ -85,9 +85,12 @@ window.__ModuleLoader__.load({
       },
     };
     const styles = '.rwc{color:var(--dsw-alias-label-primary);min-width:0;max-width:760px;overflow-wrap:anywhere;padding:20px;display:grid;gap:14px}.rwc h2,.rwc h3,.rwc p{margin:0}.rwc p{line-height:1.6;color:var(--dsw-alias-label-secondary)}.rwc-box{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:16px;display:grid;gap:12px}.rwc .rwc-warning{border:2px solid var(--dsw-alias-state-warn-primary)}.rwc-warning strong{color:var(--dsw-alias-state-warn-primary)}.rwc-field{display:grid;gap:6px}.rwc input,.rwc textarea,.rwc button{font:inherit;color:inherit;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:8px 10px;background:var(--dsw-alias-bg-base)}.rwc button{cursor:pointer;width:fit-content}.rwc button:disabled,.rwc input:disabled{opacity:.5;cursor:not-allowed}.rwc input:focus-visible,.rwc textarea:focus-visible,.rwc button:focus-visible,.rwc a:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}.rwc-actions{display:flex;gap:10px;flex-wrap:wrap}.rwc .rwc-error{color:var(--dsw-alias-state-error-primary);white-space:pre-wrap;overflow-wrap:anywhere}.rwc a{color:var(--dsw-alias-link,var(--dsw-alias-brand-primary));overflow-wrap:anywhere}.rwc textarea,.rwc-field input{min-width:0;width:100%;box-sizing:border-box}.rwc textarea{resize:vertical}@media(max-width:600px){.rwc{padding-inline:0}}@media(pointer:coarse){.rwc button,.rwc-field input{min-height:44px}.rwc-field input{font-size:16px}}';
-    const directorySlots = ['sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow', 'workspace.picker.directoryFlow'];
-    // Other workspace menus can reuse this flow (open/busy/onPicked/onCancel/onError).
-    const directoryFactory = 'remote-web-control.directoryPicker';
+    // DSH owns requests and path adoption. Only mounted hosts receive a picker;
+    // older workspace surfaces do not declare the edit-dialog slot.
+    const directorySlots = [
+      'sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow',
+      'workspace.picker.directoryFlow', 'workspace.dialogs.directoryFlow',
+    ];
     const pickerStyles = `
       .rwc-picker{box-sizing:border-box;width:min(34rem,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;
         padding:20px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;
@@ -188,7 +191,8 @@ window.__ModuleLoader__.load({
           : status === 'ready' && listing.directories.length === 0 ? t('pickerEmpty') : null;
       return h('dialog', { ref: modal, className: 'rwc-picker', role: 'dialog', 'aria-modal': true,
         'aria-labelledby': id, 'aria-describedby': `${id}-help`, lang: language,
-        onKeyDown: event => { if (event.key === 'Escape') event.stopPropagation(); },
+        // A parent workspace modal must not trap Tab outside this native dialog.
+        onKeyDown: event => { if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation(); },
         onCancel: event => { event.preventDefault(); cancel(); } },
       h('style', null, pickerStyles),
       h('div', { className: 'rwc-picker-content' },
@@ -414,7 +418,6 @@ window.__ModuleLoader__.load({
         }, Page));
         if (remote) {
           const picker = { hooks: { language }, translate };
-          ctx.slots.registerFactory({ name: directoryFactory, scope: 'root', inject: () => picker }, DirectoryFlow);
           for (const name of directorySlots) {
             // Use the same triggers and workspace adoption as the Desktop UI;
             // just replace the native picker (priority 0) on the remote page.

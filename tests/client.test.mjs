@@ -8,12 +8,12 @@ import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/w
 
 // Run the distributed ModuleLoader factory with real React. Selector binding models
 // ui-renderer bind.ts; this tests subscription behavior, not browser/DOM appearance.
-const directorySlots = ['sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow', 'workspace.picker.directoryFlow'];
-const directoryFactory = 'remote-web-control.directoryPicker';
+const directorySlots = ['sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow',
+  'workspace.picker.directoryFlow', 'workspace.dialogs.directoryFlow'];
 
-async function fixture(t, { active = 'zh', remote = false, respond, listDirectories, timers = {} } = {}) {
+async function fixture(t, { active = 'zh', remote = false, respond, listDirectories, slots = directorySlots, timers = {} } = {}) {
   const source = await readFile(new URL('../plugin/client.js', import.meta.url), 'utf8');
-  const dictionaries = new Map(), listeners = new Set(), effects = [], registrations = [], factories = new Map(), calls = [], scans = [];
+  const dictionaries = new Map(), listeners = new Set(), effects = [], registrations = [], calls = [], scans = [];
   let snapshot = Object.freeze({ active, revision: 0, locales: [] }), module, subscriptions = 0;
   const locale = {
     register(ns, id, dict) { dictionaries.set(`${ns}:${id}`, dict); return () => dictionaries.delete(`${ns}:${id}`); },
@@ -47,21 +47,14 @@ async function fixture(t, { active = 'zh', remote = false, respond, listDirector
     slots: {
       inject(name, setup) {
         assert.ok(name === 'settings.section' || directorySlots.includes(name));
+        if (name !== 'settings.section' && !slots.includes(name)) return () => {};
         const off = setup(); effects.push(off); return off;
       },
       register(options, component) { registrations.push({ options, component }); return () => { registrations.pop(); }; },
-      registerFactory(options, component) {
-        factories.set(options.name, { options, component });
-        effects.push(() => factories.delete(options.name));
-      },
     },
   });
-  assert.deepEqual(registrations.map(({ options }) => options.name), remote ? ['settings.section', ...directorySlots] : ['settings.section']);
-  assert.deepEqual([...factories.keys()], remote ? [directoryFactory] : []);
-  if (remote) {
-    assert.equal(factories.get(directoryFactory).options.scope, 'root');
-    assert.ok(registrations.slice(1).every(({ component }) => component === factories.get(directoryFactory).component));
-  }
+  assert.deepEqual(registrations.map(({ options }) => options.name), remote ? ['settings.section', ...slots] : ['settings.section']);
+  assert.ok(registrations.slice(1).every(({ component }) => component === registrations[1].component));
   const { options } = registrations[0], injected = options.inject();
   assert.equal(options.name, 'settings.section'); assert.equal(options.id, 'local-remote-web-control'); assert.equal(options.order, 30);
   function render({ component, options }, props) {
@@ -290,7 +283,7 @@ test('a remote settings request returning 401 disables edits and links to sign i
   assert.equal(f.button('刷新状态').props.disabled, false);
 });
 
-test('all three remote Add workspace slots open the same browser picker and report one path per open', async t => {
+test('all mounted directory slots report one path per open without a companion factory', async t => {
   const home = 'C:\\Users\\host-user', folder = home + '\\工作 区';
   const f = await fixture(t, { remote: true, listDirectories(path) {
     if (path === folder) return { current: folder, parent: home, directories: [], truncated: false };
@@ -303,6 +296,12 @@ test('all three remote Add workspace slots open the same browser picker and repo
     await picker.update({ open: true });
     assert.match(picker.text(), /选择工作区目录/u);
     assert.match(picker.text(), /主机上的目录/u);
+    for (const shiftKey of [false, true]) {
+      let stopped = false;
+      picker.view.root.findByType('dialog').props.onKeyDown({ key: 'Tab', shiftKey,
+        stopPropagation() { stopped = true; }, preventDefault: () => assert.fail('keep native traversal') });
+      assert.ok(stopped);
+    }
     await picker.click('工作 区');
     assert.match(picker.text(), /没有子目录/u);
     const confirm = picker.button('选择此目录').props.onClick;
@@ -315,8 +314,22 @@ test('all three remote Add workspace slots open the same browser picker and repo
     await picker.update({ open: false, busy: false });
     assert.equal(picker.view.toJSON(), null);
   }
-  assert.deepEqual(f.scans.map(scan => scan.path), [null, folder, null, folder, null, folder]);
+  assert.deepEqual(f.scans.map(scan => scan.path), directorySlots.flatMap(() => [null, folder]));
   assert.deepEqual(f.calls.map(call => call.request), [{ action: 'status' }]);
+});
+
+test('only the active DSH owner handles directory adoption; late scans cannot commit after withdrawal', async t => {
+  const slots = directorySlots.slice(0, 3);
+  const late = Promise.withResolvers();
+  const f = await fixture(t, { remote: true, slots, listDirectories: () => late.promise });
+  const picker = await f.picker(slots[2]);
+  await picker.update({ open: true });
+  const first = f.scans[0].options.signal;
+  await picker.update({ open: false });
+  assert.equal(first.aborted, true);
+  await act(async () => late.resolve({ current: '/withdrawn', directories: [] }));
+  assert.deepEqual(picker.outcomes, []);
+  assert.equal(picker.view.toJSON(), null);
 });
 
 test('typed host paths recover from failure and work across drives; Escape cancels without adopting', async t => {

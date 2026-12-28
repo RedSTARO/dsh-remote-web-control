@@ -35,7 +35,9 @@ export class WebUiMux {
           if (streams.has(message.streamId) || typeof message.endpoint !== 'string' || message.endpoint.length === 0) { ws.close(1008, 'invalid-frame'); return; }
           const control = new AbortController(), inbox = new Inbox();
           const item = { control, inbox }; streams.set(message.streamId, item);
-          this.tasks.add((async () => {
+          // Track only live streams. A long-running Host must not retain one
+          // Promise for every completed subscription until the next restart.
+          const task = (async () => {
             try {
               const iterable = await this.adapter.openStream(message.endpoint, message.payload, inbox, peer, control.signal);
               for await (const value of iterable) {
@@ -50,7 +52,10 @@ export class WebUiMux {
                 await send(json({ type: 'error', streamId: message.streamId, error: failure }));
               }
             } finally { streams.delete(message.streamId); }
-          })().finally(() => { /* task bookkeeping only */ }));
+          })();
+          this.tasks.add(task);
+          const settled = () => this.tasks.delete(task);
+          void task.then(settled, settled);
           return;
         }
         if (message.type === 'item') { streams.get(message.streamId)?.inbox.push(message.value); return; }
