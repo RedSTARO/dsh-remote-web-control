@@ -48,15 +48,16 @@ async function fixture(t, { active = 'zh', remote = false, respond, listDirector
     effect(setup) { const off = setup(); effects.push(off); return off; },
     slots: {
       inject(name, setup) {
-        assert.ok(name === 'settings.section' || directorySlots.includes(name));
-        if (name !== 'settings.section' && !slots.includes(name)) return () => {};
+        assert.ok(name === 'settings.section' || name === 'settings.section.icon' || directorySlots.includes(name));
+        if (directorySlots.includes(name) && !slots.includes(name)) return () => {};
         const off = setup(); effects.push(off); return off;
       },
       register(options, component) { registrations.push({ options, component }); return () => { registrations.pop(); }; },
     },
   });
-  assert.deepEqual(registrations.map(({ options }) => options.name), remote ? ['settings.section', ...slots] : ['settings.section']);
-  assert.ok(registrations.slice(1).every(({ component }) => component === registrations[1].component));
+  assert.deepEqual(registrations.map(({ options }) => options.name), ['settings.section', 'settings.section.icon', ...(remote ? slots : [])]);
+  assert.equal(registrations[1].options.id, registrations[0].options.id);
+  assert.ok(registrations.slice(2).every(({ component }) => component === registrations[2].component));
   const { options } = registrations[0], injected = options.inject();
   assert.equal(options.name, 'settings.section'); assert.equal(options.id, 'local-remote-web-control'); assert.equal(options.order, 30);
   function render({ component, options }, props) {
@@ -370,6 +371,26 @@ test('a remote settings request returning 401 disables edits and links to sign i
   assert.equal(f.button('刷新状态').props.disabled, false);
 });
 
+test('removing a saved password unchecks and disables the auto-start switch until saved', async t => {
+  const f = await fixture(t, { respond: request => request.action === 'save' ? disabled : { ...disabled, autoStart: true, hasCustomPassword: true } });
+  const autoStart = f.checkbox('DSH 启动时自动开启');
+  assert.equal(autoStart.props.role, 'switch');
+  assert.equal(autoStart.props['aria-checked'], true);
+  await f.input('自定义口令（至少 12 个字符）', 'entered-not-saved');
+  await act(async () => f.checkbox('移除已保存的口令').props.onChange({ target: { checked: true } }));
+  assert.equal(autoStart.props['aria-checked'], false);
+  assert.equal(autoStart.props.disabled, true);
+  assert.equal(f.button('开启远程 WebUI').props.disabled, true);
+  assert.equal(f.checkbox('自定义口令（至少 12 个字符）').props.value, '');
+  assert.equal(f.calls.length, 1);
+  await f.click('保存设置');
+  assert.equal(f.calls[1].request.clearPassword, true);
+  assert.equal(f.calls[1].request.autoStart, false);
+  assert.ok(!Object.hasOwn(f.calls[1].request, 'password'));
+  assert.equal(autoStart.props.disabled, false);
+  assert.equal(f.button('开启远程 WebUI').props.disabled, false);
+});
+
 test('all mounted directory slots report one path per open without a companion factory', async t => {
   const home = 'C:\\Users\\host-user', folder = home + '\\工作 区';
   const f = await fixture(t, { remote: true, listDirectories(path) {
@@ -419,6 +440,55 @@ test('only the active DSH owner handles directory adoption; late scans cannot co
   assert.equal(picker.view.toJSON(), null);
 });
 
+test('picker keeps IME Escape local and its labeled close button cancels exactly once', async t => {
+  const f = await fixture(t, { remote: true, listDirectories: () => ({ current: '/home', directories: [] }) });
+  const picker = await f.picker();
+  await picker.update({ open: true });
+  const dialog = picker.view.root.findByType('dialog');
+  let stopped = false, prevented = false;
+  dialog.props.onKeyDown({ key: 'Escape', nativeEvent: { isComposing: true },
+    stopPropagation() { stopped = true; }, preventDefault() { prevented = true; } });
+  assert.ok(stopped && prevented);
+  assert.deepEqual(picker.outcomes, []);
+  const close = dialog.findByProps({ 'aria-label': '关闭' });
+  assert.equal(close.type, 'button');
+  await act(async () => { close.props.onClick(); dialog.props.onCancel({ preventDefault() {} }); });
+  assert.deepEqual(picker.outcomes, ['cancel']);
+});
+
+test('picker guards legacy IME keys and consumes a late closing key only once', async t => {
+  const f = await fixture(t, { remote: true, listDirectories: path => ({ current: path ?? '/home', directories: [] }) });
+  const picker = await f.picker();
+  await picker.update({ open: true });
+  await picker.input('/home/工作区');
+  const input = picker.view.root.findByType('input');
+  const dialog = picker.view.root.findByType('dialog');
+  async function press(key, keyCode) {
+    let stopped = false, prevented = false;
+    const event = { key, nativeEvent: { keyCode, isComposing: false },
+      stopPropagation() { stopped = true; }, preventDefault() { prevented = true; } };
+    await act(async () => { await (key === 'Enter' ? input : dialog).props.onKeyDown(event); });
+    assert.ok(stopped);
+    return prevented;
+  }
+  assert.equal(await press('Escape', 229), true);
+  assert.equal(await press('Enter', 229), false, 'leave confirmation to the IME');
+  input.props.onCompositionStart();
+  input.props.onCompositionEnd();
+  assert.equal(await press('Escape', 27), true);
+  assert.equal(await press('Escape', 27), false, 'the following Escape may dismiss');
+  input.props.onCompositionEnd();
+  assert.equal(await press('Enter', 13), false);
+  assert.equal(f.scans.length, 1);
+  input.props.onCompositionEnd();
+  dialog.props.onKeyUp();
+  assert.equal(await press('Enter', 13), true);
+  assert.equal(f.scans.at(-1).path, '/home/工作区');
+  input.props.onCompositionStart();
+  input.props.onBlur();
+  assert.equal(await press('Escape', 27), false);
+});
+
 test('typed host paths recover from failure and work across drives; Escape cancels without adopting', async t => {
   const home = 'C:\\Users\\host-user', parent = 'C:\\Users', folder = 'D:\\别的盘 & 目录';
   const f = await fixture(t, { remote: true, active: 'en', listDirectories(path) {
@@ -435,8 +505,11 @@ test('typed host paths recover from failure and work across drives; Escape cance
   await picker.click('Open path');
   assert.match(picker.text(), /Could not read this folder/u);
   assert.equal(picker.view.root.findByType('input').props.value, 'not absolute');
+  assert.equal(picker.view.root.findByType('input').props['aria-invalid'], true);
+  assert.equal(picker.view.root.findByType('input').props['aria-describedby'], picker.view.root.findByProps({ role: 'alert' }).props.id);
   await picker.input(folder);
   const input = picker.view.root.findByType('input');
+  assert.equal(input.props['aria-invalid'], false);
   const enter = isComposing => ({ key: 'Enter', nativeEvent: { isComposing }, preventDefault() {}, stopPropagation() {} });
   await act(async () => { await input.props.onKeyDown(enter(true)); });
   assert.equal(f.scans.at(-1).path, 'not absolute');
@@ -457,6 +530,7 @@ test('typing and closing abort directory scans, and expired login is distinguish
   const picker = await f.picker();
   await picker.update({ open: true });
   assert.match(picker.text(), /正在读取主机目录/u);
+  assert.equal(picker.view.root.findByType('progress').props['aria-label'], '正在读取主机目录…');
   const initial = f.scans[0].options.signal;
   await picker.input('D:\\Projects');
   assert.equal(initial.aborted, true);
@@ -484,8 +558,11 @@ test('desktop always starts on 3081 even if a previous status reported port zero
 test('display-off preference defaults on, persists with save, and rides start', async t => {
   const f = await fixture(t, { respond: request => request.action === 'start' ? { ...active, password: 'random-secret-for-manual-copy' } : { ...disabled, turnOffDisplay: request.turnOffDisplay } });
   const box = f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）');
+  assert.equal(box.props.role, 'switch');
+  assert.equal(box.props['aria-checked'], true);
   assert.equal(box.props.checked, true);
   await act(async () => { box.props.onChange({ target: { checked: false } }); });
+  assert.equal(box.props['aria-checked'], false);
   assert.equal(f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）').props.checked, false);
   await f.click('开启远程 WebUI');
   assert.deepEqual(f.calls[1].request, { action: 'start', host: '0.0.0.0', port: 3081, publicUrl: '', turnOffDisplay: false });
@@ -504,7 +581,11 @@ test('blank addresses never dispatch start and backend public-origin errors are 
   const f = await fixture(t, { respond: request => request.action === 'start' ? { ok: false, status: 400, body: { error: 'publicUrl must be an HTTP(S) origin without a path' } } : disabled });
   await f.input('监听地址（证书对应的内网 IPv4）', '  '); await f.click('开启远程 WebUI'); assert.equal(f.calls.length, 1);
   assert.match(f.text(), /请填写监听地址/u);
+  const field = f.checkbox('监听地址（证书对应的内网 IPv4）');
+  assert.equal(field.props['aria-invalid'], true);
+  assert.equal(field.props['aria-describedby'], f.root.root.findByProps({ role: 'alert' }).props.id);
   await f.input('监听地址（证书对应的内网 IPv4）', '::'); await f.input('公网 URL（可选，仅 HTTPS）', 'https://example.com/path');
+  assert.equal(field.props['aria-invalid'], false);
   await f.click('开启远程 WebUI');
   assert.match(f.text(), /publicUrl must be an HTTP\(S\) origin without a path/u);
 });
@@ -519,8 +600,10 @@ test('pending operations disable buttons and coalesce duplicate clicks', async t
   let pending;
   await act(async () => { pending = click(); await click(); });
   assert.equal(f.calls.length, 2);
+  assert.equal(f.root.root.findByType('progress').props['aria-label'], '正在启动');
   for (const button of f.root.root.findAllByType('button')) assert.equal(button.props.disabled, true);
   await act(async () => { resolveStart({ ...active, password: 'once' }); await pending; });
+  assert.equal(f.root.root.findAllByType('progress').length, 0);
   assert.equal(f.button('停止远程 WebUI').props.disabled, false);
 });
 

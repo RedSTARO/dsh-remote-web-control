@@ -7,15 +7,31 @@ import { WebUiMux } from './webui-mux.mjs';
 import { listRemoteDirectories } from './remote-directories.mjs';
 import { CONTROL_PATH, ControlError, handleControl } from './control-route.mjs';
 
+// The signed-out document cannot load DSH assets. Mirror its light/dark neutrals
+// here without loading any scripts, stylesheets or other resources before login.
 const LOGIN = (error = '') => `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>远程网页控制</title>
 <style>
+:root{color-scheme:light dark;--page:rgb(245 246 247);--card:rgb(255 255 255);--field:var(--card);
+  --ink:rgb(15 17 21);--on-primary:var(--card);--hover:rgb(67 69 74);--border:rgb(0 0 0 / 16%);
+  --focus:rgb(65 118 230);--error:rgb(236 19 19)}
+@media(prefers-color-scheme:dark){:root{--page:rgb(21 21 23);--card:rgb(44 44 46);--field:rgb(53 54 56);
+  --ink:rgb(249 250 251);--on-primary:rgb(15 17 21);--hover:rgb(235 238 242);--border:rgb(255 255 255 / 20%);
+  --focus:rgb(122 170 255);--error:rgb(242 90 90)}}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;font:16px system-ui;background:#0f1115;color:#e6e8ee}
-form{width:min(418px,calc(100vw - 32px));min-width:0;display:grid;gap:14px;background:#171a21;padding:clamp(16px,5vw,28px);border-radius:16px;border:1px solid #2a2f3a}
-h1{font-size:20px;margin:0}label{color:#c0c5d1;font-size:14px}
-input,button{font:inherit;min-width:0;width:100%;min-height:46px;padding:10px 12px;border-radius:9px;border:1px solid #697388;background:#0f1115;color:inherit}
-button{background:#2956d4;color:white;border-color:#5480fa;cursor:pointer}:focus-visible{outline:2px solid #93b5ff;outline-offset:3px}
-.err{color:#ff9191;font-size:14px}</style>
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding-block:16px;
+  font:14px/22px -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;background:var(--page);color:var(--ink)}
+form{width:min(380px,calc(100vw - 32px));min-width:0;display:grid;gap:6px;padding:24px;border-radius:20px;
+  border:.5px solid var(--border);background:var(--card)}
+h1{font-size:18px;line-height:28px;font-weight:500;margin:0 0 14px}
+label{font-size:13px;line-height:20px;font-weight:500}
+input,button{font:inherit;min-width:0;width:100%;min-height:36px;padding:0 12px;border-radius:12px;
+  border:.5px solid var(--border);background:var(--field);color:inherit}
+input:focus{border-color:var(--focus)}input[aria-invalid]{border-color:var(--error)}
+button{margin-top:14px;border:1px solid transparent;background:var(--ink);color:var(--on-primary);cursor:pointer}
+@media(hover:hover){button:hover{background:var(--hover)}}button:active{background:var(--hover)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.err{color:var(--error);color:color-mix(in srgb,var(--error) 90%,var(--ink));font-size:13px;line-height:20px}
+@media(pointer:coarse){input,button{min-height:44px}input{font-size:16px}}</style>
 <form method="post" action="/__login"><h1>远程网页控制</h1><label for="passphrase">远程访问口令</label>
 <input id="passphrase" name="password" type="password" autofocus autocomplete="current-password" required${error ? ' aria-invalid="true" aria-describedby="problem"' : ''}>
 ${error ? `<span class="err" id="problem" role="alert">${error}</span>` : ''}<button type="submit">进入</button></form></html>`;

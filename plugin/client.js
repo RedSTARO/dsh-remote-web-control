@@ -7,7 +7,8 @@ window.__ModuleLoader__.load({
     const dictionaries = {
       en: {
         title: 'Remote web control',
-        intro: 'Open the Web UI of this same running Desktop Host in a browser. Remote access is off by default.',
+        intro: 'Open this DSH host in a browser on another device. Remote access is off by default.',
+        connection: 'Connection settings', close: 'Close',
         warning: 'Full owner access — not a safe or read-only mode',
         authority: 'Any device that can reach port 3081 can open the sign-in page, regardless of its subnet. The password grants full owner permissions, including tools, files, terminals, plugins, settings and approvals. Share it only with people you fully trust.',
         listeningAt: 'Currently listening at', nextStart: 'Settings for the next start',
@@ -58,7 +59,8 @@ window.__ModuleLoader__.load({
       },
       zh: {
         title: '远程网页控制',
-        intro: '在浏览器中打开同一个运行中的 Desktop Host 的 WebUI。默认关闭。',
+        intro: '在其他设备的浏览器中访问这台 DSH 主机。远程访问默认关闭。',
+        connection: '连接设置', close: '关闭',
         warning: '完整 owner 权限——不是安全或只读模式',
         authority: '不限制来源网段，能连到主机 3081 端口的设备都能打开登录页。口令持有者拥有完整 owner 权限，可使用工具、文件、终端、插件、设置与审批等能力。请仅将口令交给完全信任的人。',
         listeningAt: '当前监听地址', nextStart: '下次开启时使用的设置',
@@ -108,38 +110,139 @@ window.__ModuleLoader__.load({
         pickerFolders: '子目录', pickerCurrent: '正在浏览：', pickerUnsupported: '此浏览器无法打开目录选择器，请换用较新版本的浏览器。',
       },
     };
-    const styles = '.rwc{color:var(--dsw-alias-label-primary);min-width:0;max-width:760px;overflow-wrap:anywhere;padding:20px;display:grid;gap:14px}.rwc h2,.rwc h3,.rwc p{margin:0}.rwc p{line-height:1.6;color:var(--dsw-alias-label-secondary)}.rwc-box{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:16px;display:grid;gap:12px}.rwc .rwc-warning{border:2px solid var(--dsw-alias-state-warn-primary)}.rwc-warning strong{color:var(--dsw-alias-state-warn-primary)}.rwc-field{display:grid;gap:6px}.rwc input,.rwc textarea,.rwc button{font:inherit;color:inherit;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:8px 10px;background:var(--dsw-alias-bg-base)}.rwc button{cursor:pointer;width:fit-content}.rwc button:disabled,.rwc input:disabled{opacity:.5;cursor:not-allowed}.rwc input:focus-visible,.rwc textarea:focus-visible,.rwc button:focus-visible,.rwc a:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}.rwc-actions{display:flex;gap:10px;flex-wrap:wrap}.rwc .rwc-error{color:var(--dsw-alias-state-error-primary);white-space:pre-wrap;overflow-wrap:anywhere}.rwc a{color:var(--dsw-alias-link,var(--dsw-alias-brand-primary));overflow-wrap:anywhere}.rwc textarea,.rwc-field input{min-width:0;width:100%;box-sizing:border-box}.rwc textarea{resize:vertical}@media(max-width:600px){.rwc{padding-inline:0}}@media(pointer:coarse){.rwc button,.rwc-field input{min-height:44px}.rwc-field input{font-size:16px}}';
+    // Settings and the workspace dialog can mount independently. Keep the DSH
+    // button, field and focus treatments identical on both surfaces.
+    const controls = `
+      :is(.rwc,.rwc-picker) {color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
+      :is(.rwc,.rwc-picker) :is(h2,h3,p) {margin:0}
+      :is(.rwc,.rwc-picker) p {color:var(--dsw-alias-label-secondary)}
+      :is(.rwc,.rwc-picker) a:not(.rwc-btn) {color:var(--dsw-alias-link);text-underline-offset:2px}
+      :is(.rwc,.rwc-picker) :is(button,input,textarea,a,ul):focus-visible {
+        outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
+      .rwc-actions {display:flex;gap:8px;flex-wrap:wrap;align-items:center;min-width:0}
+      .rwc-btn {box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;
+        min-height:36px;max-width:100%;padding:0 14px;border:0;border-radius:var(--dsw-radius-md);
+        background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;
+        text-decoration:none;cursor:pointer;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3)}
+      .rwc-btn:disabled {cursor:not-allowed;opacity:.4}
+      .rwc-sm {min-height:28px;padding:0 10px;border-radius:var(--dsw-radius-sm);font-size:12px;line-height:18px}
+      .rwc-ghost {box-shadow:none}
+      .rwc-primary {background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground);box-shadow:none}
+      @media (hover:hover) {
+        .rwc-btn:hover:not(:disabled) {background:var(--dsw-alias-interactive-bg-hover)}
+        .rwc-primary:hover:not(:disabled) {background:var(--dsw-alias-button-primary-hover)}
+      }
+      .rwc-btn:not(.rwc-primary):active:not(:disabled) {background:var(--dsw-alias-interactive-bg-active)}
+      .rwc-primary:active:not(:disabled) {background:var(--dsw-alias-button-primary-hover)}
+      .rwc-input {box-sizing:border-box;width:100%;min-width:0;min-height:34px;padding:0 12px;
+        border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-3);
+        font:inherit;font-weight:400;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary)}
+      .rwc-input::placeholder,.rwc-input:disabled {color:var(--dsw-alias-label-tertiary)}
+      .rwc-input:focus {border-color:var(--dsw-alias-state-business-primary)}
+      .rwc-input[aria-invalid=true] {border-color:var(--dsw-alias-state-error-primary)}
+      :is(.rwc,.rwc-picker) .rwc-error {color:var(--dsw-alias-state-error-primary);font-size:13px;line-height:20px;white-space:pre-wrap}
+      .rwc-progress {width:100%;height:4px;accent-color:var(--dsw-alias-state-business-primary)}
+      @media (pointer:coarse) {
+        .rwc-btn,.rwc-input {min-height:44px}
+        .rwc-input {font-size:16px}
+      }
+      @media (forced-colors:active) {.rwc-btn:not(.rwc-ghost) {border:1px solid ButtonText}}
+    `;
+    const styles = `${controls}
+      .rwc,.rwc-group,.rwc-row,.rwc-field {display:flex;flex-direction:column;min-width:0}
+      .rwc {box-sizing:border-box;width:100%;padding:8px 0;gap:28px;font-size:14px;line-height:20px}
+      .rwc h2 {font-size:18px;line-height:28px;font-weight:500}
+      .rwc header {margin-bottom:-4px}
+      .rwc header p {margin-top:4px}
+      .rwc-group {gap:10px}
+      .rwc h3,.rwc strong {font-size:13px;line-height:22px;font-weight:500}
+      .rwc-box {min-width:0;padding:0 16px;border:.5px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l4));
+        background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2));border-radius:var(--dsw-radius-xl)}
+      .rwc-row {gap:6px;padding:14px 0}
+      .rwc-row + .rwc-row {border-top:.5px solid var(--dsw-alias-border-l2)}
+      .rwc-warning {display:flex;align-items:flex-start;gap:8px;padding-block:14px}
+      .rwc-warning svg {flex:none;margin-top:2px;color:var(--dsw-alias-state-warn-primary)}
+      .rwc-warning p {margin-top:4px}
+      .rwc p,.rwc ol,.rwc-actions [role=status] {font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+      .rwc-line {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
+      .rwc-line > * {min-width:0}
+      .rwc-state {display:inline-flex;align-items:baseline;gap:8px}
+      .rwc-state::before {content:'';flex:none;width:6px;height:6px;margin-inline:2px;align-self:flex-start;margin-top:7px;
+        border-radius:50%;corner-shape:round;background:var(--dsw-alias-state-idle-primary)}
+      .rwc-state[data-state=active]::before {background:var(--dsw-alias-state-success-primary)}
+      .rwc-state[data-state=waiting]::before {background:var(--dsw-alias-state-warn-primary)}
+      .rwc-state[data-state=error]::before {background:var(--dsw-alias-state-error-primary)}
+      .rwc-state[data-state=pending]::before {background:var(--dsw-alias-state-business-primary)}
+      .rwc-field {gap:6px;font-weight:500;font-size:13px;line-height:1.5}
+      .rwc code,.rwc textarea,.rwc bdi {font-family:var(--ds-font-family-code);font-size:12px;line-height:18px;
+        color:var(--dsw-alias-label-primary);-webkit-user-select:text;user-select:text}
+      .rwc textarea {resize:vertical;padding:8px 12px}
+      .rwc ol {padding-inline-start:1.5em;margin:0}
+      .rwc li + li {margin-top:6px}
+      .rwc-toggle {display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:20px;cursor:pointer}
+      .rwc-toggle:has(input:disabled) {cursor:default}
+      .rwc-toggle input {margin:0;cursor:inherit;flex:none}
+      .rwc-toggle input:disabled {opacity:.5}
+      .rwc-check {position:relative;display:inline-flex;flex:none}
+      .rwc-check input {appearance:none;box-sizing:border-box;width:16px;height:16px;padding:0;
+        border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-xs);background:var(--dsw-alias-bg-layer-1)}
+      .rwc-check input:checked {background:var(--dsw-alias-button-primary-fill);border-color:var(--dsw-alias-button-primary-fill)}
+      .rwc-check svg {position:absolute;inset:0;margin:auto;pointer-events:none;color:var(--dsw-alias-label-primary-foreground)}
+      .rwc-check input:not(:checked) + svg {display:none}
+      .rwc-check input:disabled + svg {opacity:.5}
+      .rwc-switch {appearance:none;box-sizing:border-box;width:36px;height:20px;padding:2px;border:0;
+        border-radius:999px;corner-shape:round;background:var(--dsw-alias-border-l3)}
+      .rwc-switch::before {content:'';display:block;width:16px;height:16px;border-radius:50%;corner-shape:round;
+        background:var(--dsw-alias-switch-thumb,var(--dsw-alias-label-primary-foreground));transition:transform 120ms ease}
+      .rwc-switch:checked {background:var(--dsw-alias-brand-primary)}
+      .rwc-switch:checked::before {background:var(--dsw-alias-label-primary-foreground);transform:translateX(16px)}
+      @media (prefers-reduced-motion:reduce) {.rwc-switch::before {transition:none}}
+      @media (forced-colors:active) {
+        .rwc-switch,.rwc-check input {appearance:auto}
+        .rwc-switch::before,.rwc-check svg {display:none}
+      }
+      @media (pointer:coarse) {.rwc-toggle {min-height:44px}.rwc textarea {font-size:16px;line-height:22px}}
+    `;
+    function icon(path, size, strokeWidth = 1.5) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth,
+        strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: path }));
+    }
+    function SettingsIcon({ size, active }) {
+      return icon('M1.5 8V3.5A1.5 1.5 0 0 1 3 2h10a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 13 12H9M1.5 10a4 4 0 0 1 4 4M1.5 7a7 7 0 0 1 7 7M1.5 13.5H2',
+        size, active ? 1.6 : 1.35);
+    }
+    function progress(label) {
+      return h('progress', { className: 'rwc-progress', 'aria-label': label });
+    }
     // DSH owns requests and path adoption. Only mounted hosts receive a picker;
     // older workspace surfaces do not declare the edit-dialog slot.
     const directorySlots = [
       'sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow',
       'workspace.picker.directoryFlow', 'workspace.dialogs.directoryFlow',
     ];
-    const pickerStyles = `
-      .rwc-picker{box-sizing:border-box;width:min(34rem,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;
-        padding:20px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;
-        background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit}
-      .rwc-picker::backdrop{background:color-mix(in srgb,var(--dsw-alias-bg-base) 65%,transparent)}
-      .rwc-picker h2,.rwc-picker p{margin:0;overflow-wrap:anywhere}
-      .rwc-picker h2{font-size:16px;font-weight:600}
-      .rwc-picker p{color:var(--dsw-alias-label-secondary);line-height:1.5}
-      .rwc-picker-content{display:grid;gap:12px}
-      .rwc-picker-nav,.rwc-picker-form-row,.rwc-picker-actions{display:flex;gap:8px;flex-wrap:wrap}
-      .rwc-picker-actions{justify-content:flex-end}
-      .rwc-picker label{display:block;margin-bottom:4px}
-      .rwc-picker input,.rwc-picker button{box-sizing:border-box;min-height:36px;padding:6px 10px;font:inherit;color:inherit;
-        border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
-      .rwc-picker input{flex:1 1 11rem;min-width:0}
-      .rwc-picker button{cursor:pointer}
-      .rwc-picker button:disabled{opacity:.55;cursor:default}
-      .rwc-picker :is(input,button,a,ul):focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
-      .rwc-picker-list{margin:0;padding:4px;list-style:none;max-height:min(32dvh,17rem);overflow:auto;
-        border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
-      .rwc-picker-list button{width:100%;text-align:start;overflow-wrap:anywhere;background:transparent;border:0}
-      .rwc-picker-list button:enabled:hover{background:var(--dsw-alias-bg-layer-1)}
-      .rwc-picker button.rwc-picker-select{border-color:var(--dsw-alias-brand-primary);font-weight:600}
-      .rwc-picker p[role=alert]{color:var(--dsw-alias-state-error-primary)}
-      @media (pointer:coarse){.rwc-picker button,.rwc-picker input{min-height:44px}.rwc-picker input{font-size:16px}}
+    const pickerStyles = `${controls}
+      .rwc-picker {box-sizing:border-box;width:min(544px,calc(100% - 48px));margin:auto;overflow:auto;
+        max-height:calc(100vh - 48px);max-height:calc(100dvh - 2 * max(24px,var(--dsh-frame-overlay-top,24px)));
+        padding:22px 24px 24px;border:0;border-radius:var(--dsw-radius-panel);box-shadow:var(--dsw-elevation-prominent);
+        font:inherit;font-size:14px;line-height:22px;background:var(--dsw-alias-bg-layer-2)}
+      .rwc-picker::backdrop {background:var(--dsw-alias-bg-mask-1);backdrop-filter:var(--dsw-mask-blur)}
+      .rwc-picker-content {display:flex;flex-direction:column;gap:12px;min-width:0}
+      .rwc-picker header {display:flex;align-items:center;gap:8px;justify-content:space-between}
+      .rwc-picker h2 {font-size:16px;line-height:24px;font-weight:500}
+      .rwc-picker .rwc-close {padding:0;width:28px;flex:none;color:var(--dsw-alias-label-secondary)}
+      .rwc-picker label {display:block;font-size:13px;line-height:20px;font-weight:500;margin:8px 0 6px}
+      .rwc-picker input {flex:1 1 10rem;min-height:36px}
+      .rwc-picker footer {justify-content:flex-end;margin-top:8px}
+      .rwc-picker-list {margin:0;padding:4px;list-style:none;max-height:min(32dvh,17rem);overflow:auto;scroll-padding:4px;
+        border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md)}
+      .rwc-picker-list:empty {padding:0;border:0}
+      .rwc-picker-list:empty:focus-visible {min-height:4px}
+      .rwc-picker-list button {width:100%;justify-content:flex-start;gap:8px;padding:6px 8px;text-align:start;
+        border-radius:var(--dsw-radius-sm);overflow-wrap:anywhere}
+      .rwc-picker-list svg {flex:none;color:var(--dsw-alias-label-secondary)}
+      .rwc-picker-list button:focus-visible {outline-offset:-2px}
+      .rwc-picker [role=status] {font-size:13px;line-height:20px}
+      @media (pointer:coarse) {.rwc-picker input {min-height:44px}.rwc-picker .rwc-close {width:44px}}
     `;
     function DirectoryFlow(props) {
       return props.open ? h(DirectoryDialog, props) : null;
@@ -148,7 +251,15 @@ window.__ModuleLoader__.load({
       const language = useLanguage(snapshot => snapshot.active);
       const id = React.useId();
       const modal = React.useRef(null), list = React.useRef(null), scan = React.useRef(null);
-      const reported = React.useRef(false), composing = React.useRef(false);
+      const reported = React.useRef(false), composing = React.useRef(false), justEnded = React.useRef(false);
+      // Some IMEs dispatch compositionend before the closing keydown. Guard one
+      // such key, or release on keyup, as DSH does in keyboard-composition.ts.
+      const imeKey = event => {
+        const guarded = composing.current || justEnded.current || event.nativeEvent?.isComposing
+          || event.nativeEvent?.keyCode === 229 || event.keyCode === 229;
+        justEnded.current = false;
+        return guarded;
+      };
       const latestError = React.useRef(onError);
       latestError.current = onError;
       const [listing, setListing] = React.useState(null);
@@ -183,7 +294,9 @@ window.__ModuleLoader__.load({
           if (scan.current === request) scan.current = null;
         }
       }, [cancelScan]);
-      React.useEffect(() => {
+      // Close before React removes the dialog so the browser can return focus
+      // to the workspace control that launched it, including from a parent modal.
+      React.useLayoutEffect(() => {
         const dialog = modal.current;
         if (dialog) {
           try { dialog.showModal(); }
@@ -216,26 +329,31 @@ window.__ModuleLoader__.load({
       return h('dialog', { ref: modal, className: 'rwc-picker', role: 'dialog', 'aria-modal': true,
         'aria-labelledby': id, 'aria-describedby': `${id}-help`, lang: language,
         // A parent workspace modal must not trap Tab outside this native dialog.
-        onKeyDown: event => { if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation(); },
+        onKeyDown: event => {
+          if (imeKey(event) && event.key === 'Escape') event.preventDefault();
+          if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation();
+        },
+        onKeyUp: () => { justEnded.current = false; },
         onCancel: event => { event.preventDefault(); cancel(); } },
       h('style', null, pickerStyles),
       h('div', { className: 'rwc-picker-content' },
-        h('h2', { id }, t('pickerTitle')),
+        h('header', null, h('h2', { id }, t('pickerTitle')),
+          h('button', { type: 'button', className: 'rwc-btn rwc-sm rwc-ghost rwc-close', 'aria-label': t('close'), disabled: locked, onClick: cancel },
+            icon('M3 3l10 10M13 3 3 13', 14))),
         h('p', { id: `${id}-help` }, t('pickerHelp')),
-        h('div', { className: 'rwc-picker-nav' },
-          h('button', { type: 'button', disabled: locked, onClick: () => browse() }, t('pickerHome')),
-          h('button', { type: 'button', disabled: locked || !listing?.parent, onClick: () => {
-            list.current?.focus({ preventScroll: true });
-            return browse(listing.parent);
-          } }, t('pickerUp'))),
         h('div', null,
           h('label', { htmlFor: `${id}-path` }, t('pickerPath')),
-          h('div', { className: 'rwc-picker-form-row' },
-            h('input', { id: `${id}-path`, type: 'text', value: path, disabled: locked, autoComplete: 'off', spellCheck: false,
-              onCompositionStart: () => { composing.current = true; }, onCompositionEnd: () => { composing.current = false; },
+          h('div', { className: 'rwc-actions' },
+            h('input', { className: 'rwc-input', id: `${id}-path`, type: 'text', value: path, disabled: locked, autoComplete: 'off', spellCheck: false,
+              'aria-invalid': status === 'failure', 'aria-describedby': status === 'failure' ? `${id}-error` : undefined,
+              onCompositionStart: () => { composing.current = true; },
+              onCompositionEnd: () => { composing.current = false; justEnded.current = true; },
+              onBlur: () => { composing.current = false; justEnded.current = false; },
               onKeyDown: event => {
-                if (event.key !== 'Enter' || event.nativeEvent.isComposing || composing.current) return;
-                event.preventDefault(); event.stopPropagation();
+                if (event.key !== 'Enter') return;
+                event.stopPropagation();
+                if (imeKey(event)) return;
+                event.preventDefault();
                 if (!locked && path.trim()) return browse(path);
               },
               onChange: event => {
@@ -243,34 +361,29 @@ window.__ModuleLoader__.load({
                 setPath(event.target.value);
                 setStatus(previous => previous === 'signedOut' ? previous : listing ? 'ready' : 'idle');
               } }),
-            h('button', { type: 'button', disabled: locked || !path.trim(), onClick: () => browse(path) }, t('pickerBrowse')))),
+            h('button', { type: 'button', className: 'rwc-btn', disabled: locked || !path.trim(), onClick: () => browse(path) }, t('pickerBrowse')))),
+        status === 'failure' && h('p', { id: `${id}-error`, className: 'rwc-error', role: 'alert' }, t('pickerFailure')),
+        status === 'signedOut' && h('p', { className: 'rwc-error', role: 'alert' }, t('signedOut'), ' ', h('a', { href: '/__login' }, t('signInAgain'))),
+        h('div', { className: 'rwc-actions' },
+          h('button', { type: 'button', className: 'rwc-btn rwc-sm rwc-ghost', disabled: locked, onClick: () => browse() },
+            icon('M1.5 7 8 1.5 14.5 7M3 6v8h3.5V9.5h3V14H13V6', 16), t('pickerHome')),
+          h('button', { type: 'button', className: 'rwc-btn rwc-sm rwc-ghost', disabled: locked || !listing?.parent, onClick: () => {
+            list.current?.focus({ preventScroll: true });
+            return browse(listing.parent);
+          } }, icon('M8 14V2M3 7l5-5 5 5', 16), t('pickerUp'))),
         listing && path !== listing.current && h('p', null, t('pickerCurrent'), ' ', h('bdi', null, listing.current)),
+        (locked || status === 'loading') && progress(note),
         h('ul', { className: 'rwc-picker-list', ref: list, tabIndex: -1, 'aria-label': t('pickerFolders'), 'aria-busy': status === 'loading' },
           listing?.directories.map(entry => h('li', { key: entry.path },
-            h('button', { type: 'button', disabled: locked, title: entry.path, onClick: () => {
+            h('button', { type: 'button', className: 'rwc-btn rwc-ghost', disabled: locked, title: entry.path, onClick: () => {
               list.current?.focus({ preventScroll: true });
               return browse(entry.path);
-            } }, entry.name)))),
+            } }, icon('M1.5 4a1.5 1.5 0 0 1 1.5-1.5h3L8 5h5A1.5 1.5 0 0 1 14.5 6.5v5a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2Z', 16), entry.name)))),
         note && h('p', { role: 'status' }, note),
-        status === 'failure' && h('p', { role: 'alert' }, t('pickerFailure')),
-        status === 'signedOut' && h('p', { role: 'alert' }, t('signedOut'), ' ', h('a', { href: '/__login' }, t('signInAgain'))),
-        h('div', { className: 'rwc-picker-actions' },
-          h('button', { type: 'button', disabled: locked, onClick: cancel }, t('pickerCancel')),
-          h('button', { type: 'button', className: 'rwc-picker-select', disabled: !canSelect, onClick: select }, t('pickerSelect')))));
+        h('footer', { className: 'rwc-actions' },
+          h('button', { type: 'button', className: 'rwc-btn', disabled: locked, onClick: cancel }, t('pickerCancel')),
+          h('button', { type: 'button', className: 'rwc-btn rwc-primary', disabled: !canSelect, onClick: select }, t('pickerSelect')))));
     }
-    const certificateStyles = `
-      .rwc-ca{min-width:0;grid-template-columns:minmax(0,1fr)}
-      .rwc-ca .rwc-actions{align-items:center}
-      .rwc-ca a[download]{display:inline-flex;align-items:center;justify-content:center;min-height:36px;
-        padding-inline:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;
-        background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-weight:600}
-      .rwc-ca a[download]:is(:hover,:active){border-color:var(--dsw-alias-brand-primary)}
-      .rwc-ca code{min-width:0;overflow-wrap:anywhere;white-space:normal;line-height:1.6;
-        color:var(--dsw-alias-label-primary);-webkit-user-select:text;user-select:text}
-      .rwc-ca ol{margin:0;padding-inline-start:1.5em;line-height:1.6}
-      .rwc-ca li+li{margin-top:6px}
-      @media(pointer:coarse){.rwc-ca a[download]{min-height:48px}}
-    `;
     function CertificateDownload({ certificate: { derBase64, filename }, t }) {
       const [href, setHref] = React.useState();
       React.useEffect(() => {
@@ -283,27 +396,30 @@ window.__ModuleLoader__.load({
       }, [derBase64]);
       if (href === null) return h('p', { role: 'alert', className: 'rwc-error' }, t('caFailed'));
       return h('div', { className: 'rwc-actions' },
-        href && h('a', { href, download: filename }, t('caDownload')),
+        href && h('a', { className: 'rwc-btn', href, download: filename }, t('caDownload')),
         h('code', null, filename));
     }
     function CertificatePanel({ certificate, t, remote, unavailable, address, stable }) {
-      return h('div', { className: 'rwc-box rwc-ca' },
-        h('style', null, certificateStyles),
+      return h('div', { className: 'rwc-group' },
         h('h3', null, t(remote ? 'caRemoteTitle' : 'caTitle')),
-        !certificate ? h('p', null, t(unavailable)) : h(React.Fragment, null,
-          h(CertificateDownload, { key: certificate.fingerprint256, certificate, t }),
-          h('div', { className: 'rwc-field' }, h('strong', null, t('caFingerprint')), h('code', { dir: 'ltr' }, certificate.fingerprint256)),
-          h('ol', null,
-            h('li', null, t('caTransfer')),
-            h('li', null, t('caImport')),
-            h('li', null, t('caAddress'), ' ', h('code', { dir: 'ltr' }, address)),
-            h('li', null, t('caVerify')),
-            h('li', null, t('caConnect'), stable && ` ${t('caFallback')}`))));
+        h('div', { className: 'rwc-box' },
+          !certificate ? h('p', { className: 'rwc-row' }, t(unavailable)) : h(React.Fragment, null,
+            h('div', { className: 'rwc-row' },
+              h(CertificateDownload, { key: certificate.fingerprint256, certificate, t }),
+              h('strong', null, t('caFingerprint')), h('code', { dir: 'ltr' }, certificate.fingerprint256)),
+            h('div', { className: 'rwc-row' }, h('ol', null,
+              h('li', null, t('caTransfer')),
+              h('li', null, t('caImport')),
+              h('li', null, t('caAddress'), ' ', h('code', { dir: 'ltr' }, address)),
+              h('li', null, t('caVerify')),
+              h('li', null, t('caConnect'), stable && ` ${t('caFallback')}`))))));
     }
     const signedOut = Symbol('remote-web-control.signed-out');
     function Page(props) {
       const language = props.useLanguage(snapshot => snapshot.active);
       const t = key => props.translate(key);
+      const id = React.useId();
+      const hostInput = React.useRef(null);
       const [snapshot, setSnapshot] = React.useState(null);
       const [statusStale, setStatusStale] = React.useState(false);
       const [operation, setOperation] = React.useState('');
@@ -392,14 +508,14 @@ window.__ModuleLoader__.load({
       }, [watching, busy, props.invoke]);
       const submit = action => {
         if (!snapshot?.wifiAuto && !host.trim()) {
-          setSaved(false); setMessage({ action, error: t('validation') }); return;
+          setSaved(false); setMessage({ action, field: 'host' });
+          hostInput.current?.focus(); return;
         }
         return call({ action, ...(snapshot?.wifiAuto ? {} : { host: host.trim() }), port: LAN_PORT, publicUrl: publicUrl.trim(), turnOffDisplay,
           ...(action === 'save' ? { autoStart, clearPassword } : {}),
           ...(customPassword && !clearPassword ? { password: customPassword } : {}),
         });
       };
-      const shell = [h('style', { key: 'style' }, styles), h('h2', { key: 'title' }, t('title'))];
       const unconfirmed = snapshot?.wifiAuto && statusStale;
       const state = unconfirmed ? 'unknown' : snapshot?.state || 'unknown';
       const retrying = state === 'error' && snapshot?.wifiFollowing;
@@ -407,64 +523,101 @@ window.__ModuleLoader__.load({
       const editable = !busy && (startable || retrying || state === 'active' || state === 'waiting');
       const loginRequired = message?.error === signedOut;
       const statusError = message?.action === 'status' ? message.error : snapshot?.error;
-      const actionError = message?.action === 'status' ? null : message?.error;
+      const running = state === 'active' || state === 'waiting';
+      const statusLabel = operation === 'status' ? 'loadingStatus' : operation === 'start' ? 'starting'
+        : operation === 'stop' ? 'stopping' : retrying ? 'retrying' : state;
+      const pendingStatus = ['starting', 'stopping', 'loadingStatus'].includes(statusLabel);
       const alert = error => error ? h('div', { role: 'alert', className: 'rwc-error' }, t('failure'), ': ', error) : null;
-      const field = (key, value, update, attributes = {}) => h('label', { className: 'rwc-field', key }, t(key), h('input', {
-        ...attributes, value, disabled: !editable || Boolean(attributes.disabled), onChange: event => change(update)(event.target.value),
-      }));
+      const field = (key, value, update, attributes, help) => {
+        const invalid = message?.field === key;
+        return h('div', { className: 'rwc-row', key },
+          h('label', { className: 'rwc-field' }, t(key), h('input', {
+            ...attributes, className: 'rwc-input', value, disabled: !editable || Boolean(attributes.disabled),
+            'aria-invalid': invalid, 'aria-describedby': invalid ? `${id}-validation` : help ? `${id}-${help}` : undefined,
+            onChange: event => change(update)(event.target.value),
+          })),
+          invalid && h('p', { id: `${id}-validation`, role: 'alert', className: 'rwc-error' }, t('validation')),
+          help && h('p', { id: `${id}-${help}` }, t(help)));
+      };
+      const toggle = (key, checked, update, help) => h('div', { className: 'rwc-row', key },
+        h('label', { className: 'rwc-toggle' }, t(key), h('input', {
+          type: 'checkbox', className: 'rwc-switch', role: 'switch', checked, 'aria-checked': checked,
+          'aria-describedby': `${id}-${help}`, disabled: !editable || (key === 'autoStart' && clearPassword),
+          onChange: event => change(update)(event.target.checked),
+        })), h('p', { id: `${id}-${help}` }, t(help)));
       const urls = (unconfirmed ? [] : snapshot?.urls || []).filter(url => {
         try { return new URL(url).protocol === 'https:'; } catch { return false; }
       });
       const listeningAt = typeof snapshot?.host === 'string' && Number.isInteger(snapshot.port)
         ? `${snapshot.host.includes(':') ? `[${snapshot.host}]` : snapshot.host}:${snapshot.port}` : null;
-      return h('section', { className: 'rwc', lang: language }, ...shell,
-        props.remote ? null : h('p', null, t('intro')),
-        h('div', { className: 'rwc-box rwc-warning' }, h('strong', null, t('warning')), h('p', null, t('authority'))),
-        h('div', { className: 'rwc-box' }, h('h3', null, t('status')),
-          h('span', { role: 'status', 'aria-atomic': true }, t(operation === 'status' ? 'loadingStatus' : retrying ? 'retrying' : state)),
-          snapshot?.wifiAuto ? h('strong', null, t('wifi'), !unconfirmed && snapshot.wifiPrefix ? ` · /${snapshot.wifiPrefix}` : '') : null,
-          snapshot && !unconfirmed ? h('span', null, t('clients'), ': ', snapshot.clients ?? 0) : null,
-          state === 'active' && listeningAt && (!snapshot?.wifiAuto || props.remote) ? h('span', null, t('listeningAt'), ': ', h('bdi', null, snapshot.wifiAuto ? `https://${listeningAt}` : listeningAt)) : null,
-          snapshot?.wifiAuto && !props.remote && state === 'active' ? urls.map(url => h('div', { key: url },
-            h('strong', null, url === snapshot.wifiUrl ? t('wifiStable') : url === `https://${listeningAt}` ? t('wifiDirect') : t('publicUrl')), ' ',
-            h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url))) : null,
-          snapshot?.wifiAuto && state === 'active' && snapshot.wifiNameUnavailable ? h('p', { role: 'alert' }, t('wifiUnavailable')) : null,
-          snapshot?.wifiAuto && props.remote && urls.includes(snapshot.wifiUrl) ? h('div', null, h('strong', null, t('wifiStable')), ' ', h('bdi', null, snapshot.wifiUrl)) : null,
-          snapshot?.wifiAuto && state === 'active' && snapshot.wifiUrl ? h('p', null, t(props.remote ? 'wifiRemote' : 'wifiReconnect')) : null,
-          snapshot?.wifiAuto ? h('p', null, t('wifiHelp')) : null,
-          loginRequired ? h('div', { role: 'alert', className: 'rwc-error' }, t(message.action === 'save' ? 'saveSignedOut' : 'signedOut'), ' ', h('a', { href: '/__login' }, t('signInAgain'))) : alert(statusError),
-          h('button', { disabled: busy, onClick: () => call({ action: 'status' }) }, t('refresh')), h('p', null, t(watching ? 'wifiRefresh' : 'manual'))),
+      return h('section', { className: 'rwc', lang: language, 'aria-labelledby': id },
+        h('style', null, styles),
+        h('header', null, h('h2', { id }, t('title')), !props.remote && h('p', null, t('intro'))),
+        h('div', { className: 'rwc-box rwc-warning', role: 'note' },
+          icon('M6.7 2.3a1.5 1.5 0 0 1 2.6 0l5.3 9.4a1.5 1.5 0 0 1-1.3 2.2H2.7a1.5 1.5 0 0 1-1.3-2.2ZM8 6v3M8 11.5v.1', 18),
+          h('div', null, h('strong', null, t('warning')), h('p', null, t('authority')))),
+        h('div', { className: 'rwc-group' },
+          h('div', { className: 'rwc-line' }, h('h3', null, t('status')),
+            h('button', { type: 'button', className: 'rwc-btn rwc-sm rwc-ghost', disabled: busy, onClick: () => call({ action: 'status' }) },
+              icon('M13.5 6A5.8 5.8 0 1 0 13 11M13.5 2v4h-4', 14), t('refresh'))),
+          h('div', { className: 'rwc-box' },
+            h('div', { className: 'rwc-row' },
+              h('div', { className: 'rwc-line' },
+                h('span', { className: 'rwc-state', role: 'status', 'aria-atomic': true,
+                  'data-state': pendingStatus ? 'pending' : state }, t(statusLabel)),
+                snapshot && !unconfirmed && h('p', null, t('clients'), ': ', snapshot.clients ?? 0)),
+              pendingStatus && progress(t(statusLabel)),
+              h('p', null, t(watching ? 'wifiRefresh' : 'manual')),
+              loginRequired ? h('div', { role: 'alert', className: 'rwc-error' }, t(message.action === 'save' ? 'saveSignedOut' : 'signedOut'), ' ',
+                h('a', { href: '/__login' }, t('signInAgain'))) : alert(statusError),
+              props.remote ? !loginRequired && h('p', null, t('hostOnly')) : h(React.Fragment, null,
+                h('div', { className: 'rwc-actions' },
+                  h('button', { type: 'button', className: startable ? 'rwc-btn rwc-primary' : 'rwc-btn', disabled: busy || !startable || clearPassword, onClick: () => submit('start') }, t('start')),
+                  h('button', { type: 'button', className: 'rwc-btn', disabled: busy || !snapshot || state === 'disabled' || state === 'stopping', onClick: () => call({ action: 'stop' }) }, t('stop'))),
+                (message?.action === 'start' || message?.action === 'stop') && alert(message.error),
+                h('p', null, t('stopHelp')))),
+            state === 'active' && listeningAt && (!snapshot?.wifiAuto || props.remote) && h('div', { className: 'rwc-row' },
+              h('div', { className: 'rwc-line' }, h('strong', null, t('listeningAt')), h('bdi', null, snapshot.wifiAuto ? `https://${listeningAt}` : listeningAt))),
+            snapshot?.wifiAuto && h('div', { className: 'rwc-row' },
+              h('strong', null, t('wifi'), !unconfirmed && snapshot.wifiPrefix ? ` · /${snapshot.wifiPrefix}` : ''),
+              !props.remote && state === 'active' && urls.map(url => h('div', { key: url, className: 'rwc-line' },
+                h('span', null, url === snapshot.wifiUrl ? t('wifiStable') : url === `https://${listeningAt}` ? t('wifiDirect') : t('publicUrl')),
+                h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url))),
+              state === 'active' && snapshot.wifiNameUnavailable && h('p', { role: 'alert' }, t('wifiUnavailable')),
+              props.remote && urls.includes(snapshot.wifiUrl) && h('div', { className: 'rwc-line' }, h('span', null, t('wifiStable')), h('bdi', null, snapshot.wifiUrl)),
+              state === 'active' && snapshot.wifiUrl && h('p', null, t(props.remote ? 'wifiRemote' : 'wifiReconnect')),
+              h('p', null, t('wifiHelp'))),
+            !props.remote && !snapshot?.wifiAuto && urls.length > 0 && h('div', { className: 'rwc-row' }, h('strong', null, t('urls')),
+              urls.map(url => h('a', { key: url, href: url, target: '_blank', rel: 'noopener noreferrer' }, url))),
+            password && h('div', { className: 'rwc-row' }, h('label', { className: 'rwc-field' }, t('password'),
+              h('textarea', { className: 'rwc-input', readOnly: true, rows: 2, value: password, 'aria-describedby': `${id}-passwordHelp`,
+                autoComplete: 'off', spellCheck: false, onFocus: event => event.target.select() })),
+              h('p', { id: `${id}-passwordHelp` }, t('passwordHelp'))))),
         snapshot && !loginRequired ? h(CertificatePanel, {
           t, remote: props.remote, certificate: !statusStale && state === 'active' ? snapshot.caCertificate : undefined,
           unavailable: statusStale ? 'caRetry' : retrying ? 'caRetrying' : state === 'waiting' ? 'caWait' : state === 'disabled' ? 'caStart' : 'caRetry',
           address: snapshot.wifiUrl || `https://${listeningAt}`, stable: Boolean(snapshot.wifiUrl),
         }) : null,
-        loginRequired ? null : h('div', { className: 'rwc-box' },
-          state === 'active' || state === 'waiting' ? h('h3', null, t('nextStart')) : null,
-          state === 'active' || state === 'waiting' ? h('p', null, t(snapshot?.wifiAuto ? 'wifiNext' : 'nextStartHelp')) : null,
-          props.remote ? h('p', null, t('hostOnly')) : null,
-          snapshot?.wifiAuto ? null : field('host', host, setHost, { autoComplete: 'off', spellCheck: false }),
-          snapshot?.wifiAuto ? null : h('p', null, t('portHelp')),
-          field('publicUrl', publicUrl, setPublicUrl, { type: 'url', placeholder: 'https://remote.example.com', autoComplete: 'off', spellCheck: false }),
-          h('p', null, t('publicHelp')),
-          field('customPassword', customPassword, setCustomPassword, { type: 'password', autoComplete: 'new-password', minLength: 12, ...(clearPassword ? { placeholder: t('clearPassword') } : { placeholder: snapshot?.hasCustomPassword ? t('passwordSaved') : undefined }), disabled: clearPassword }),
-          snapshot?.hasCustomPassword ? h('label', null, h('input', { type: 'checkbox', checked: clearPassword, disabled: !editable, onChange: event => change(checked => { setClearPassword(checked); if (checked) { setAutoStart(false); setCustomPassword(''); } })(event.target.checked) }), t('clearPassword')) : null,
-          h('label', null, h('input', { type: 'checkbox', checked: autoStart, disabled: !editable || clearPassword, onChange: event => change(setAutoStart)(event.target.checked) }), t('autoStart')),
-          snapshot?.wifiAuto ? null : h('label', null, h('input', { type: 'checkbox', checked: turnOffDisplay, disabled: !editable, onChange: event => change(setTurnOffDisplay)(event.target.checked) }), t('displayOff')),
-          snapshot?.wifiAuto ? null : h('p', null, t('displayOffHelp')),
-          h('p', null, t('saveHelp')),
+        !loginRequired && h('div', { className: 'rwc-group' },
+          h('h3', null, t(running ? 'nextStart' : 'connection')),
+          running && h('p', null, t(snapshot?.wifiAuto ? 'wifiNext' : 'nextStartHelp')),
+          h('div', { className: 'rwc-box' },
+            !snapshot?.wifiAuto && field('host', host, setHost, { ref: hostInput, autoComplete: 'off', spellCheck: false }, 'portHelp'),
+            field('publicUrl', publicUrl, setPublicUrl, { type: 'url', placeholder: 'https://remote.example.com', autoComplete: 'off', spellCheck: false }, 'publicHelp'),
+            field('customPassword', customPassword, setCustomPassword, { type: 'password', autoComplete: 'new-password', minLength: 12,
+              placeholder: clearPassword ? t('clearPassword') : snapshot?.hasCustomPassword ? t('passwordSaved') : undefined, disabled: clearPassword }),
+            snapshot?.hasCustomPassword && h('div', { className: 'rwc-row' },
+              h('label', { className: 'rwc-toggle' }, t('clearPassword'),
+                h('span', { className: 'rwc-check' }, h('input', { type: 'checkbox', checked: clearPassword, disabled: !editable,
+                  onChange: event => change(checked => { setClearPassword(checked); if (checked) { setAutoStart(false); setCustomPassword(''); } })(event.target.checked) }),
+                icon('M3 8.5 6.5 12 13 4.5', 12, 2)))),
+            toggle('autoStart', autoStart, setAutoStart, 'saveHelp'),
+            !snapshot?.wifiAuto && toggle('displayOff', turnOffDisplay, setTurnOffDisplay, 'displayOffHelp')),
           h('div', { className: 'rwc-actions' },
-            h('button', { disabled: !editable, onClick: () => submit('save') }, t('save')),
-            props.remote ? null : h('button', { disabled: busy || !startable || clearPassword, onClick: () => submit('start') }, t('start')),
-            props.remote ? null : h('button', { disabled: busy || !snapshot || state === 'disabled' || state === 'stopping', onClick: () => call({ action: 'stop' }) }, t('stop'))),
-          h('span', { role: 'status' }, operation === 'save' ? t('saving') : saved ? t('saved') : null),
-          alert(actionError),
-          props.remote ? null : h('p', null, t('stopHelp'))),
-        !props.remote && !snapshot?.wifiAuto && urls.length ? h('div', { className: 'rwc-box' }, h('h3', null, t('urls')),
-          ...urls.map(url => h('a', { key: url, href: url, target: '_blank', rel: 'noopener noreferrer' }, url))) : null,
-        password ? h('div', { className: 'rwc-box' }, h('label', { className: 'rwc-field' }, t('password'),
-          h('textarea', { readOnly: true, rows: 2, value: password, 'aria-label': t('password'), autoComplete: 'off', spellCheck: false, onFocus: event => event.target.select() })),
-          h('p', null, t('passwordHelp'))) : null);
+            h('button', { type: 'button', className: 'rwc-btn rwc-primary', disabled: !editable, onClick: () => submit('save') }, t('save')),
+            h('span', { role: 'status' }, operation === 'save' ? t('saving') : saved ? t('saved') : null)),
+          operation === 'save' && progress(t('saving')),
+          message?.action === 'save' && alert(message.error)));
     }
     return {
       inject: ['slots', 'locale'],
@@ -487,6 +640,9 @@ window.__ModuleLoader__.load({
           name: 'settings.section', id: 'local-remote-web-control', order: 30, label: () => translate('title'),
           inject: () => injected,
         }, Page));
+        ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+          name: 'settings.section.icon', id: 'local-remote-web-control',
+        }, SettingsIcon));
         if (remote) {
           const picker = { hooks: { language }, translate };
           for (const name of directorySlots) {

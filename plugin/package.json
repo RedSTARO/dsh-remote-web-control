@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-remote-web-control",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "description": "Serve DSH over LAN HTTPS and WSS on port 3081. Follow Wi-Fi address changes on DroidSpaces with a stable local name.",

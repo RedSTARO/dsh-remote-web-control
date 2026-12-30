@@ -58,18 +58,22 @@
 - 插件在当前 Host 内用 `node:https` 直接监听，复用 `connection`、`webServer`、`typertGateway` 与 `clientModules`。没有明文代理后端。登录会话使用 `__Host-dsh_remote_web`，带 `Secure`、`HttpOnly`、`SameSite=Lax` 和 `Path=/`。每次登录有独立的 owner Peer。
 - 主机和已登录远程设置复用 `POST /remote-web-control/control` 的状态响应（`Cache-Control: no-store`）。`caCertificate` 仅含 `filename`、`fingerprint256` 和 `derBase64`。浏览器解码生成临时下载链接，不新增匿名证书接口。
 - 热更新时，网关关闭旧连接，不等触发此次重载的远程请求返回。若操作期间连接断开，请重新登录并确认插件状态，再决定是否重试。
-- 若 DSH `0.4.0-rc.1` 在热更新后持续报 `HMR transactions cannot be nested`，请参阅 [宿主补丁说明](https://github.com/RedSTARO/dsh-manifest#hmr-事务补丁)。网关只在宿主提供 `withoutTransaction` 时使用它隔离监听器，不会自动修改宿主。
+- 从 `0.5.1` 起，插件在每次启动、重试和换网时自行隔离 HTTPS/WSS 监听器的热重载上下文，避免后续请求误报 `HMR transactions cannot be nested`。不需要给 DSH 打补丁。已经运行的旧监听器需要重新开启，或在主机端重载本插件。
 - 桌面窗口关闭通常只是隐藏到托盘，Host 仍在运行，因此远程入口保持可用；从托盘退出 Desktop 后入口随进程关闭。
 
 ## 开发与测试
 
-单独检出即可。主机入口只连接 DSH 的公开服务；`plugin/lib/webui-adapter.mjs` 负责 DSH 与浏览器 Peer 的适配，`webui-controller.mjs` 管理启停，`webui-gateway.mjs` 和 `webui-mux.mjs` 负责 HTTPS/WSS。客户端只注册 DSH 声明的目录选择插槽；不导出供其他插件调用的私有工厂。请勿在同一 Host 同时部署第二个远程入口。
+单独检出即可。`plugin/lib/webui-adapter.mjs` 负责 DSH 与浏览器 Peer 的适配，`webui-controller.mjs` 管理启停，`webui-gateway.mjs` 和 `webui-mux.mjs` 负责 HTTPS/WSS。客户端只注册 DSH 声明的目录选择插槽；不导出供其他插件调用的私有工厂。请勿在同一 Host 同时部署第二个远程入口。
+
+隔离只包住 `server.listen()`：优先使用宿主提供的 `hmr.withoutTransaction`，否则检查原版 DSH 的内部字段 `hmr.executing` 是否为 Node `AsyncLocalStorage`，调用它的 `exit`。不改写宿主方法、事务队列或其他异步上下文，后续请求仍受原有嵌套和串行规则约束。无事务服务的主机直接监听；若有 `runExclusive` 却找不到可用的隔离方式，设置页报告错误，不建立可能继承旧事务的监听器。
 
 ```powershell
 node <pnpm.mjs> install --ignore-scripts
 node scripts/check.mjs
 node --test --test-concurrency=1 tests/*.test.mjs
 ```
+
+将 `DSH_INSTALL_DIR` 指向要验证的 `@deepseek-ai/dsh` CLI 包目录，执行 `npm run test:hmr`。它在测试进程内加载该版本的 Cordis 及 HMR 服务，通过临时回环 HTTPS/WSS 测试事务串行、重新绑定与真实嵌套拒绝；不加载配置档、不启动第二个 DSH。未指定 CLI 或缺少 `--expose-internals` 时，普通测试会跳过真实队列用例。
 
 测试包含：真实 Host 服务栈的端到端流程（登录、同 Host 页面、真实 prompt、WebSocket 流、远程提问提交、停止断流）、双工 WS 分帧、设置页 React 行为、独立 CA 的 DER 与指纹校验、下载授权与临时链接回收。
 

@@ -333,6 +333,9 @@ test('the real Host GUI is served through a password listener and stays closed u
   assert.match(page, /<input id="passphrase"[^>]+autocomplete="current-password"/u);
   assert.match(page, /box-sizing:border-box/u);
   assert.match(page, /calc\(100vw - 32px\)/u);
+  assert.match(page, /prefers-color-scheme:dark/u);
+  assert.match(page, /\.err\{[^}]*color-mix\(in srgb,var\(--error\) 90%,var\(--ink\)\)/u);
+  assert.doesNotMatch(page, /<(?:script|link|iframe)\b/iu);
   const wrong = await request(origin, '/__login', {}, { method: 'POST', body: 'password=nope', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
   assert.equal(wrong.status, 401);
   assert.match(await wrong.text(), /role="alert">口令错误/u);

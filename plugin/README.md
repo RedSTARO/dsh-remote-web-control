@@ -54,6 +54,8 @@ One password-gated HTTPS/WSS server in the Host process reuses `connection`, `we
 
 Host and signed-in remote settings use the existing `POST /remote-web-control/control` status response (`Cache-Control: no-store`). The optional `caCertificate` contains only `filename`, `fingerprint256` and `derBase64`. The browser decodes it into a temporary download link, with no anonymous download endpoint.
 
+Since 0.5.1 the plugin isolates HTTPS/WSS listener registration from the DSH hot-reload transaction, including auto-start, retries and Wi-Fi changes. No Host patch is required. Reopen an existing listener to apply the change. Only the listener is detached; configuration writes still use the Host's transaction queue. If a transactional Host offers neither `hmr.withoutTransaction` nor the known `hmr.executing` async store, startup reports a compatibility error instead of opening a broken listener.
+
 Closing the Desktop window usually only hides it to the tray, so the listener stays reachable; quitting from the tray stops it with the Host process.
 
 ## Limitations
