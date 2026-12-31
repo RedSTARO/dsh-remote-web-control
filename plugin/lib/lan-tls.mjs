@@ -1,6 +1,6 @@
 import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { BlockList, isIPv4 } from 'node:net';
+import { BlockList, isIPv4, isIPv6, SocketAddress } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -32,13 +32,67 @@ export function wifiName(ca) {
   return `remotedsh-${caId(ca)}.local`;
 }
 
-export function verifyLanTls(ip, cert, key, root, localName) {
+export function verifyLanTls(ip, cert, key, root, localName, domain = '') {
   validateLanIp(ip);
+  const { leaf, ca, ...identity } = verifyLeaf(cert, key, root);
+  const dns = { subject: 'never', wildcards: false };
+  if (!leaf.checkIP(ip) || (localName && (localName !== wifiName(ca)
+      || !leaf.checkHost(localName, dns) || leaf.subjectAltName.split(', ').length !== (domain ? 3 : 2)))
+      || (domain && !leaf.checkHost(domain, dns))) {
+    throw new Error('内网 HTTPS 证书与配置的地址不匹配');
+  }
+  return { ...identity, ip, ...(localName ? { localName } : {}) };
+}
+
+// Dual-stack sockets report an IPv4 destination as ::ffff:a.b.c.d. Zone IDs
+// identify the interface, not the address encoded by an X.509 IP SAN.
+export function canonicalIp(value) {
+  if (isIPv4(value)) return value;
+  if (typeof value !== 'string' || !isIPv6(value)) return;
+  const ip = new SocketAddress({ family: 'ipv6', address: value.split('%')[0] }).address;
+  return ip.startsWith('::ffff:') && isIPv4(ip.slice(7)) ? ip.slice(7) : ip;
+}
+
+export function isLoopback(ip) {
+  return ip === '::1' || (isIPv4(ip) && ip.startsWith('127.'));
+}
+
+export function isUnicast(ip) {
+  if (isIPv4(ip)) return !ip.startsWith('0.') && Number(ip.split('.')[0]) < 224;
+  return isIPv6(ip) && ip !== '::' && !ip.startsWith('ff') && !ip.includes('%');
+}
+
+// Only a host-derived inventory may authorize the wildcard listener. In
+// particular, never use a request Host, SNI or public URL to sign a name.
+export function verifyInterfaceTls(ips, cert, key, root, domain = '') {
+  const { leaf, ca, ...identity } = verifyLeaf(cert, key, root);
+  const localName = wifiName(ca);
+  const dns = { subject: 'never', wildcards: false };
+  if (!ips.includes('127.0.0.1') || !ips.includes('::1')
+      || !leaf.checkHost('localhost', dns) || !leaf.checkHost(localName, dns)
+      || (domain && !leaf.checkHost(domain, dns))
+      || ips.some(ip => !isUnicast(ip) || !leaf.checkIP(ip))
+      || leaf.subjectAltName.split(', ').length !== ips.length + (domain ? 3 : 2)) {
+    throw new Error('HTTPS 证书与当前网卡地址不匹配');
+  }
+  return { ...identity, dualStack: true, ips: [...ips], localName };
+}
+
+// A separate, host-selected identity. Never make loopback a valid LAN IP:
+// LAN configuration, discovery, and mDNS must not offer it to other devices.
+export function verifyLoopbackTls(cert, key, root) {
+  const { leaf, ca, ...identity } = verifyLeaf(cert, key, root);
+  if (!leaf.checkIP('127.0.0.1') || !leaf.checkIP('::1') || !leaf.checkHost('localhost', { subject: 'never', wildcards: false })) {
+    throw new Error('本机 HTTPS 证书与回环地址不匹配');
+  }
+  return { ...identity, ip: '127.0.0.1', loopback: true };
+}
+
+function verifyLeaf(cert, key, root) {
   const leaf = new X509Certificate(cert);
   const ca = new X509Certificate(root);
   const now = Date.now();
-  if (!ca.ca || !leaf.checkIP(ip) || !leaf.verify(ca.publicKey) || leaf.ca || !leaf.checkPrivateKey(createPrivateKey(key))
-      || (localName && (localName !== wifiName(ca) || !leaf.checkHost(localName, { subject: 'never', wildcards: false })))
+  if (!ca.ca || !leaf.verify(ca.publicKey) || leaf.ca || !leaf.checkPrivateKey(createPrivateKey(key))
       || [leaf, ca].some(c => now < Date.parse(c.validFrom) || now >= Date.parse(c.validTo))) {
     throw new Error('内网 HTTPS 证书无效、已过期或与配置的地址不匹配');
   }
@@ -49,5 +103,5 @@ export function verifyLanTls(ip, cert, key, root, localName) {
     fingerprint256: ca.fingerprint256,
     derBase64: ca.raw.toString('base64'),
   });
-  return { ip, cert, key, caCertificate, ...(localName ? { localName } : {}), expires: Math.min(Date.parse(leaf.validTo), Date.parse(ca.validTo)) };
+  return { leaf, ca, cert, key, caCertificate, expires: Math.min(Date.parse(leaf.validTo), Date.parse(ca.validTo)) };
 }

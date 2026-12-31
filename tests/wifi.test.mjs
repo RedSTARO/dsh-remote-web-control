@@ -4,7 +4,7 @@ import { EventEmitter, once } from 'node:events';
 import { request } from 'node:https';
 import WebSocket from 'ws';
 import { testTls, testWifiName } from './test-tls.mjs';
-import { wifiAddress, sameWifi } from '../plugin/lib/wifi.mjs';
+import { wifiAddress, selectWifi, sameWifi } from '../plugin/lib/wifi.mjs';
 import { publishWifiName } from '../plugin/lib/wifi-name.mjs';
 import { WebUiGateway } from '../plugin/lib/webui-gateway.mjs';
 import { WebUiController } from '../plugin/lib/webui-controller.mjs';
@@ -28,6 +28,46 @@ test('wlan0 uses the actual /23 and ignores VPN, cellular and ambiguous addresse
   assert.equal(sameWifi(wifi, { ...wifi, link: '23:3' }), false);
   assert.equal(sameWifi(wifi, { ...wifi, prefix: 24 }), false);
   assert.equal(sameWifi(wifi, { ...wifi }), true);
+});
+
+const lan = address => ({ family: 'IPv4', internal: false, address, netmask: '255.255.255.0' });
+const station = { wlan0: [lan('192.168.2.4')] };
+const hotspot = { wlan2: [lan('10.44.172.75')] }; // Android can choose a gateway other than .1.
+const mobile = { rmnet_data2: [lan('10.85.207.236')], tun0: [lan('10.3.4.5')] };
+const links = (states = {}) => (name, field) => ({ operstate: 'up', ...states[name] })[field];
+
+test('DroidSpaces follows the actual SoftAP lease, never the private cellular or VPN address', () => {
+  const ignored = { ...mobile, wwan2: [lan(ip)], p2p0: [lan(ip)], 'wifi-aware0': [lan(ip)], br0: [lan(ip)],
+    eth0: [lan(ip)], docker0: [lan(ip)], 'wlan0.1': [lan(ip)], ap_br_eth0: [lan(ip)], 'wlan2/../tun0': [lan(ip)] };
+  assert.equal(selectWifi(ignored, () => assert.fail('no sysfs lookup for unrelated interfaces')), undefined);
+  for (const name of ['wlan0', 'wlan1', 'wlan2', 'softap0', 'ap0', 'swlan0', 'ap_br_wlan2', 'ap_br_softap0']) {
+    const interfaces = { ...ignored, [name]: [...hotspot.wlan2, { family: 'IPv6', address: 'fe80::1' }] };
+    const network = selectWifi(interfaces, links({ [name]: { ifindex: '42', carrier_changes: '3' } }));
+    assert.deepEqual(network, { name, ip: '10.44.172.75', prefix: 24, link: '42:3' });
+  }
+  const ready = selectWifi(hotspot, links());
+  assert.deepEqual(selectWifi(hotspot, links({ wlan2: { operstate: 'unknown', carrier: '1' } })), ready);
+  for (const operstate of [undefined, 'down', 'dormant', 'unknown']) {
+    assert.equal(selectWifi(hotspot, links({ wlan2: { operstate, carrier: '0' } })), undefined);
+  }
+  for (const patch of [{ address: '198.18.0.1' }, { address: '0.0.0.0' }, { internal: true },
+    { netmask: '255.0.255.0' }, { netmask: '254.0.0.0' }]) {
+    assert.equal(selectWifi({ wlan2: [{ ...hotspot.wlan2[0], ...patch }] }, links()), undefined);
+  }
+  assert.equal(selectWifi({ wlan2: [...hotspot.wlan2, lan(ip)] }, links()), undefined);
+  assert.equal(selectWifi({ ...hotspot, tun0: hotspot.wlan2 }, links()), undefined);
+  assert.equal(selectWifi({ ...hotspot, wlan1: [lan(ip)] }, links()), undefined);
+  assert.equal(sameWifi(ready, selectWifi({ wlan0: hotspot.wlan2 }, links())), false);
+});
+
+test('prefer a tethered interface over a station and return to Wi-Fi when it goes away', () => {
+  const both = { ...station, ...hotspot, ...mobile };
+  assert.equal(selectWifi(both, links()).name, 'wlan0');
+  assert.equal(selectWifi(both, links({ wlan2: { forwarding: '1' } })).name, 'wlan2');
+  assert.equal(selectWifi(both, links({ wlan0: { operstate: 'down' } })).name, 'wlan2');
+  assert.equal(selectWifi(both, links({ wlan2: { operstate: undefined } })).name, 'wlan0');
+  assert.equal(selectWifi({ ...station, ap_br_wlan1: hotspot.wlan2 }, links()).name, 'ap_br_wlan1');
+  assert.equal(selectWifi({ ...station, softap0: hotspot.wlan2, ap0: [lan(ip)] }, links()), undefined);
 });
 
 class TestSocket extends EventEmitter {
@@ -226,8 +266,9 @@ test('controller follows address, mask, link and disconnects, leaving no old gat
     await ctrl.run(() => ctrl.reconcileWifi());
     return ctrl.snapshot();
   }
-  const original = { ip: '192.168.2.5', prefix: 24, link: '23:0' };
+  const original = selectWifi(station, links({ wlan0: { ifindex: '23', carrier_changes: '0' } }));
   const first = await move(original);
+  assert.equal(first.wifiInterface, 'wlan0');
   assert.equal(first.wifiUrl, `https://${localName}:3081`);
   assert.equal(first.state, 'active');
   assert.deepEqual(first.caCertificate, testTls.caCertificate);
@@ -250,9 +291,22 @@ test('controller follows address, mask, link and disconnects, leaving no old gat
   const sameIp = ctrl.gateway;
   await move({ ...wifi, prefix: 24, link: '23:3' });
   assert.notEqual(ctrl.gateway, sameIp);
-  assert.equal((await move(undefined)).state, 'waiting');
+  assert.equal((await move(selectWifi(mobile, links()))).state, 'waiting');
+  assert.equal(ctrl.snapshot().wifiInterface, undefined);
   assert.equal(ctrl.snapshot().caCertificate, undefined);
   assert.deepEqual(ctrl.snapshot().urls, []);
+  const tethered = await move(selectWifi({ ...mobile, ...hotspot }, links()));
+  assert.equal(tethered.wifiInterface, 'wlan2');
+  assert.deepEqual(tethered.urls, [first.wifiUrl, 'https://10.44.172.75:3081']);
+  assert.deepEqual(ctrl.gateway.connectionUrls(), tethered.urls);
+  assert.equal(ctrl.gateway.password, start.password);
+  assert.deepEqual(tethered.caCertificate, first.caCertificate);
+  const hotspotGateway = ctrl.gateway;
+  await move(selectWifi({ wlan0: hotspot.wlan2 }, links()));
+  assert.notEqual(ctrl.gateway, hotspotGateway, 'same IP and mask on a different interface must rejoin mDNS');
+  assert.deepEqual((await move(original)).urls, first.urls);
+  assert.deepEqual(events.slice(-4), [['close', '10.44.172.75'], ['unpublish', '10.44.172.75'],
+    ['bind', original.ip, 3081], ['publish', original.ip]]);
   fail = true;
   assert.equal((await move(wifi)).state, 'error');
   assert.equal(ctrl.snapshot().caCertificate, undefined);

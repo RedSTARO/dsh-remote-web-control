@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after } from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
-import { verifyLanTls, wifiName } from '../plugin/lib/lan-tls.mjs';
+import { verifyLanTls, verifyLoopbackTls, wifiName } from '../plugin/lib/lan-tls.mjs';
 
 // The node:test worker alone trusts its ephemeral loopback fixture. No real
 // server identity, password, global insecure-TLS flags or OS trust changes.
@@ -24,11 +24,15 @@ const root = readFileSync(join(dir, 'ca.pem'));
 export const testCa = new X509Certificate(root);
 export const testWifiName = wifiName(testCa);
 // Verify a real LAN identity through the production path. Bind only its second,
-// loopback SAN for socket tests; production validation still rejects loopback.
+// loopback SAN for socket tests; LAN configuration still rejects loopback.
 const ip = '192.168.2.5';
 issue(['-CA', 'ca.pem', '-CAkey', 'ca.key', '-keyout', 'test.key', '-out', 'test.pem', '-days', '1', '-subj', '/CN=RemoteDSH tests',
   '-addext', `subjectAltName=IP:127.0.0.1,IP:${ip},DNS:${testWifiName}`, '-addext', 'extendedKeyUsage=serverAuth',
   '-addext', 'basicConstraints=critical,CA:FALSE']);
 const identity = verifyLanTls(ip, readFileSync(join(dir, 'test.pem')), readFileSync(join(dir, 'test.key')), root);
 export const testTls = { ...identity, ip: '127.0.0.1' };
+issue(['-CA', 'ca.pem', '-CAkey', 'ca.key', '-keyout', 'lo.key', '-out', 'lo.pem', '-days', '1', '-subj', '/CN=localhost',
+  '-addext', 'subjectAltName=IP:127.0.0.1,IP:::1,DNS:localhost', '-addext', 'extendedKeyUsage=serverAuth',
+  '-addext', 'basicConstraints=critical,CA:FALSE']);
+export const testLoopbackTls = { ...verifyLoopbackTls(readFileSync(join(dir, 'lo.pem')), readFileSync(join(dir, 'lo.key')), root), renewAt: Infinity };
 setDefaultCACertificates([...previous, root.toString()]);

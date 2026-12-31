@@ -11,6 +11,8 @@ export const inject = ['webServer', 'connection', 'typertGateway', 'clientModule
 export const Config = z.object({
   host: z.string().default('::'),
   port: z.const(LAN_PORT).default(LAN_PORT).disabled(),
+  domain: z.string().default(''),
+  note: z.string().default(''),
   publicUrl: z.string().default(''),
   turnOffDisplay: z.boolean().default(true),
 });
@@ -20,7 +22,7 @@ export const Config = z.object({
  * Start automatically only when a saved access grant opts in.
  */
 export function apply(ctx, config) {
-  const controller = new WebUiController({ adapter: createWebUiAdapter(ctx), config, credentials: ctx.credentials, wifi: droidWifi() });
+  const controller = new WebUiController({ adapter: createWebUiAdapter(ctx), config, credentials: ctx.credentials, wifi: droidWifi(config.host) });
   // Reserve the control route before attempting to listen. A collision must
   // never leave an unmanaged listener or read an auto-start grant.
   ctx.effect(() => ctx.webServer.register({

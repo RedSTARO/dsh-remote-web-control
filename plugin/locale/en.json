@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Remote web control",
-    "description": "Open the full Web UI over HTTPS and WSS on port 3081 from any reachable subnet. DroidSpaces follows Wi-Fi changes with a stable .local name. Provision a certificate and start in Settings. The password grants full host access."
+    "description": "Open the full Web UI over HTTPS and WSS on port 3081. By default, DroidSpaces listens on all IPv4 and IPv6 interfaces, including Wi-Fi and the hotspot, and may be reachable from the internet. Provision a certificate and start in Settings. The password grants full host access."
   }
 }

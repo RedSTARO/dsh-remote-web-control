@@ -3,13 +3,16 @@
 set -eu
 umask 077
 dir="${REMOTEDSH_TLS_DIR:-${HOME:?}/.config/remotedsh-https}"
-ip=${1:?usage: sh provision.sh LAN_IP}
-[ "$#" = 1 ] || exit 2
+ip=${1:?usage: sh provision.sh LAN_IP [DOMAIN]}
+[ "$#" -le 2 ] || exit 2
 cd "$(dirname "$0")"
-node --input-type=module - "$ip" <<'JS'
+domain=$(node --input-type=module - "$ip" "${2:-}" <<'JS'
 import { validateLanIp } from './lib/lan-tls.mjs';
+import { normalizeDomain } from './lib/domain.mjs';
 validateLanIp(process.argv[2]);
+process.stdout.write(normalizeDomain(process.argv[3]));
 JS
+)
 mkdir -p "$dir"
 cd "$dir"
 chmod 700 .
@@ -25,11 +28,14 @@ openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
 openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -sha256 -days 365 \
   -out server.pem.new -extfile /dev/stdin <<EOF
 basicConstraints=critical,CA:FALSE
-subjectAltName=IP:$ip
+subjectAltName=IP:$ip${domain:+,DNS:$domain}
 extendedKeyUsage=serverAuth
 keyUsage=critical,digitalSignature
 EOF
 openssl verify -verify_ip "$ip" -purpose sslserver -CAfile ca.pem server.pem.new
+if [ -n "$domain" ]; then
+  openssl verify -verify_hostname "$domain" -purpose sslserver -CAfile ca.pem server.pem.new
+fi
 openssl x509 -in ca.pem -outform der -out RemoteDSH-LAN-CA.cer
 printf '{"ip":"%s"}\n' "$ip" > lan.json.new
 # Only publish the three verified staging files under the selected identity directory.

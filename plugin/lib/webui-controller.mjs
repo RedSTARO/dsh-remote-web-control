@@ -4,6 +4,7 @@ import { isProbeKey, validateListenerPort, WebUiGateway } from './webui-gateway.
 import { createWindowsPower } from './windows-power.mjs';
 import { ControlError } from './control-route.mjs';
 import { sameWifi } from './wifi.mjs';
+import { normalizeDomain, normalizePublicUrl } from './domain.mjs';
 
 export const ACCESS_KEY = 'local-remote-web-control/access';
 export const INSTANCE_KEY = 'local-remote-web-control/instance';
@@ -33,13 +34,13 @@ function settings(input, defaults, tls) {
   validateListenerPort(host, port, tls);
   const turnOffDisplay = input.turnOffDisplay ?? defaults.turnOffDisplay ?? true;
   if (typeof turnOffDisplay !== 'boolean') throw new Error('关闭显示器设置必须是布尔值');
-  const publicUrl = (input.publicUrl ?? defaults.publicUrl).trim();
-  if (publicUrl) {
-    let url; try { url = new URL(publicUrl); } catch { throw new Error('publicUrl 必须是完整 URL'); }
-    if (url.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('publicUrl 必须是 HTTPS 根地址');
-    return { host, port, publicUrl: url.origin, turnOffDisplay };
+  const publicUrl = normalizePublicUrl(input.publicUrl ?? defaults.publicUrl ?? '');
+  const domain = normalizeDomain(input.domain ?? defaults.domain);
+  const note = input.note ?? defaults.note ?? '';
+  if (typeof note !== 'string' || note.trim().length > 80 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\uFFFE\uFFFF]/u.test(note)) {
+    throw new Error('备注最多 80 个字符，不含换行或控制符');
   }
-  return { host, port, publicUrl, turnOffDisplay };
+  return { host, port, publicUrl, turnOffDisplay, domain, note: note.trim() };
 }
 
 function validatePassword(password) {
@@ -102,6 +103,87 @@ export class WebUiController {
   // A host-controlled policy, never a value selected by an incoming request.
   // Explicit TLS fixtures and ordinary non-DroidSpaces hosts keep fixed mode.
   get followWifi() { return Boolean(this.wifi && !this.tls); }
+  get dualStack() { return this.followWifi && this.wifi.dualStack === true; }
+
+  async reconcileInterfaces(session) {
+    const isCurrent = () => !this.disposed && this.wifiSession === session;
+    const active = this.gateway;
+    if (active && (!active.server.listening || Date.now() >= active.expires)) {
+      this.gateway = undefined;
+      await active.close();
+    }
+    const snapshot = this.wifi.current();
+    const gateway = this.gateway;
+    // Retire removed addresses immediately, even if refreshing the certificate
+    // for an added address fails. Keep serving the remaining certified IPs.
+    gateway?.setInterfaces(snapshot);
+    const needsIdentity = !gateway || Date.now() >= this.renewAt || snapshot.ips.length !== gateway.certifiedIps.size
+      || snapshot.ips.some(ip => !gateway.certifiedIps.has(ip));
+    if (needsIdentity) {
+      const tls = await this.wifi.identity(snapshot.ips, session.domain);
+      if (!isCurrent()) return;
+      const current = this.wifi.current();
+      if (current.ips.length !== snapshot.ips.length || current.ips.some((ip, i) => ip !== snapshot.ips[i])) {
+        gateway?.setInterfaces(current);
+        if (!gateway) this.state = 'waiting';
+        return;
+      }
+      if (gateway) gateway.setInterfaces(current, tls);
+      else {
+        const next = new WebUiGateway({
+          adapter: this.adapter, ...session, host: '::', tls, interfaces: current, isCurrent, publish: this.wifi.publish,
+          control: (body, admitRemote, local) => this.invoke(body, admitRemote, local),
+        });
+        try {
+          await next.listen();
+          if (!isCurrent()) { await next.close(); return; }
+        } catch (error) {
+          await next.close().catch(() => {});
+          throw error;
+        }
+        this.gateway = next;
+        this.activeTurnOffDisplay = session.turnOffDisplay;
+      }
+      this.renewAt = tls.renewAt;
+    }
+    this.state = 'active'; this.error = undefined;
+    await this.gateway.refreshPublication();
+  }
+
+  // The phone and DroidSpaces share lo. Its gateway has the same live grant
+  // but its own cookies and sockets, so a LAN handoff cannot log the phone out.
+  async reconcileLoopback(session) {
+    if (!this.wifi.loopbackIdentity || this.disposed || this.wifiSession !== session) return;
+    const local = this.loopback;
+    if (local?.server.listening && Date.now() < this.loopbackRenewAt
+        && (!this.gateway || local.caCertificate.fingerprint256 === this.gateway.caCertificate.fingerprint256)) return;
+    if (Date.now() < this.loopbackRetryAt) return;
+    this.loopback = undefined;
+    let gateway;
+    try {
+      await local?.close();
+      const tls = await this.wifi.loopbackIdentity();
+      const isCurrent = () => !this.disposed && this.wifiSession === session;
+      if (!isCurrent()) return;
+      if (!tls.loopback || (this.gateway && tls.caCertificate.fingerprint256 !== this.gateway.caCertificate.fingerprint256)) {
+        throw new Error('本机与内网入口的 CA 不一致');
+      }
+      gateway = new WebUiGateway({
+        adapter: this.adapter, host: '127.0.0.1', port: session.port, tls, isCurrent,
+        password: session.password, probeKey: session.probeKey,
+        control: (body, admitRemote) => this.invoke(body, admitRemote, true),
+      });
+      await gateway.listen();
+      if (!isCurrent()) { await gateway.close(); return; }
+      this.loopback = gateway;
+      this.loopbackRenewAt = tls.renewAt;
+      this.loopbackError = undefined;
+    } catch (error) {
+      await gateway?.close().catch(() => {});
+      this.loopbackError = `localhost HTTPS: ${error.message}`;
+      this.loopbackRetryAt = Date.now() + (error.code === 'EADDRINUSE' ? this.wifi.interval : 30_000);
+    }
+  }
 
   async reconcileWifi() {
     const session = this.wifiSession;
@@ -109,6 +191,7 @@ export class WebUiController {
     clearTimeout(this.wifiTimer);
     let delay = this.wifi.interval;
     try {
+      if (this.dualStack) return await this.reconcileInterfaces(session);
       const network = this.wifi.current();
       if (this.gateway?.server.listening && sameWifi(this.network, network) && Date.now() < this.renewAt) {
         await this.gateway.refreshPublication();
@@ -123,7 +206,7 @@ export class WebUiController {
       if (!network || this.disposed) return;
       const isCurrent = () => !this.disposed && this.wifiSession === session && sameWifi(network, this.wifi.current());
       if (!isCurrent()) return;
-      const tls = await this.wifi.identity(network.ip);
+      const tls = await this.wifi.identity(network.ip, session.domain);
       if (!isCurrent()) return;
       const gateway = new WebUiGateway({
         adapter: this.adapter, ...session, host: network.ip, tls: { ...tls, prefix: network.prefix }, isCurrent, publish: this.wifi.publish,
@@ -140,9 +223,13 @@ export class WebUiController {
       this.activeTurnOffDisplay = session.turnOffDisplay;
       this.state = 'active';
     } catch (error) {
-      this.state = 'error'; this.error = `Wi-Fi HTTPS: ${error.message}`;
-      if (error.code !== 'EADDRINUSE' && error.code !== 'EADDRNOTAVAIL') delay = 30_000;
+      this.state = this.gateway?.server.listening ? 'active' : 'error';
+      this.error = `${this.dualStack ? '[::]:3081' : 'Wi-Fi'} HTTPS: ${error.message}`;
+      if (error.code !== 'EADDRINUSE' && error.code !== 'EADDRNOTAVAIL') delay = this.dualStack ? 5000 : 30_000;
     } finally {
+      // Also run on an offline cold start and on a failed LAN bind. A local
+      // failure is reported separately and must not disable a working LAN.
+      if (!this.dualStack) await this.reconcileLoopback(session);
       if (!this.disposed && this.wifiSession === session) {
         this.wifiTimer = setTimeout(() => {
           void this.run(() => this.reconcileWifi());
@@ -151,43 +238,55 @@ export class WebUiController {
       }
     }
   }
-  snapshot(password) {
-    const caCertificate = this.state === 'active' && this.gateway?.server.listening ? this.gateway.caCertificate : undefined;
+  snapshot(password, showLocal = true) {
+    const shared = this.dualStack && this.gateway?.server.listening ? this.gateway : undefined;
+    const local = showLocal && this.loopback?.server.listening ? this.loopback : undefined;
+    const primary = shared?.wifiLinks[0] ?? this.network;
+    const loopbackUrl = showLocal && shared ? `https://127.0.0.1:${shared.port}` : local?.origin;
+    const caCertificate = this.state === 'active' && this.gateway?.server.listening ? this.gateway.caCertificate : local?.caCertificate;
     return {
-      state: this.state,
+      state: local ? 'active' : this.state,
+      ...(loopbackUrl ? { loopbackUrl } : {}),
+      ...(showLocal && this.loopbackError ? { loopbackError: this.loopbackError } : {}),
       ...(caCertificate ? { caCertificate } : {}),
-      ...(this.followWifi ? { wifiAuto: true, wifiFollowing: Boolean(this.wifiSession), wifiPrefix: this.network?.prefix,
-        wifiUrl: this.gateway?.wifiUrl, wifiNameUnavailable: Boolean(this.gateway?.wifi && !this.gateway.wifiUrl) } : {}),
-      host: this.gateway?.host ?? (this.followWifi ? '' : this.config.host),
+      ...(this.dualStack ? { dualStack: true, listenHost: '::', wifiLinks: shared?.shareLinks ?? [] } : {}),
+      ...(this.followWifi ? { wifiAuto: true, wifiFollowing: Boolean(this.wifiSession), wifiPrefix: primary?.prefix,
+        wifiInterface: primary?.name,
+        wifiUrl: this.gateway?.wifiUrl, wifiNameUnavailable: this.gateway?.wifiNameUnavailable ?? false } : {}),
+      host: this.dualStack ? primary?.ip ?? '' : this.gateway?.host ?? (this.followWifi ? '' : this.config.host),
       port: this.gateway?.port ?? this.config.port,
       publicUrl: this.gateway?.publicUrl ?? this.config.publicUrl,
+      ...(this.gateway?.domain ? { domain: this.gateway.domain } : {}),
       turnOffDisplay: this.gateway ? this.activeTurnOffDisplay : this.config.turnOffDisplay !== false,
       // The form edits the next start, not the address/password in use now.
-      settings: { host: this.config.host, port: this.config.port, publicUrl: this.config.publicUrl, turnOffDisplay: this.config.turnOffDisplay !== false },
+      settings: { host: this.config.host, port: this.config.port, publicUrl: this.config.publicUrl, turnOffDisplay: this.config.turnOffDisplay !== false,
+        ...(this.config.domain ? { domain: this.config.domain } : {}), ...(this.config.note ? { note: this.config.note } : {}) },
       autoStart: this.saved?.autoStart === true,
       hasCustomPassword: Boolean(this.saved?.password),
       urls: this.gateway?.urls() ?? [],
-      clients: this.gateway?.clients ?? 0,
+      clients: (this.gateway?.clients ?? 0) + (this.loopback?.clients ?? 0),
       ...(this.error === undefined ? {} : { error: this.error }),
       ...(password === undefined ? {} : { password }),
     };
   }
-  invoke(request, admitRemote) {
+  invoke(request, admitRemote, viaLoopback = false) {
     return this.run(async () => {
       // Check the session again here in case it expired or was revoked while queued.
       admitRemote?.();
       if (this.disposed || !request || typeof request !== 'object' || Array.isArray(request)) throw new Error('invalid-request');
       if (admitRemote && request.action !== 'status' && request.action !== 'save') throw new ControlError(403, 'host-only');
+      // Only the local Host may authorize adding a DNS SAN to its private CA's leaf.
+      if (admitRemote && Object.hasOwn(request, 'domain')) throw new ControlError(403, 'host-only');
       switch (request.action) {
-        case 'status': return this.snapshot();
-        case 'save': return this.save(request);
+        case 'status': return this.snapshot(undefined, !admitRemote || viaLoopback);
+        case 'save': return this.save(request, !admitRemote || viaLoopback);
         case 'start': return this.start(request);
         case 'stop': return this.stop();
         default: throw new Error('invalid-action');
       }
     });
   }
-  async save(request) {
+  async save(request, showLocal) {
     const next = settings(request, this.config, this.tls);
     const { password: enteredPassword = '' } = request;
     const password = request.clearPassword === true ? '' : enteredPassword === '' ? this.saved?.password ?? '' : enteredPassword;
@@ -199,7 +298,7 @@ export class WebUiController {
     await this.credentials.modifyRecord(ACCESS_KEY, async () => ({ kind: 'grant', payload }));
     this.saved = payload; this.config = next;
     if (!this.gateway && !this.wifiSession) { this.error = undefined; this.state = 'disabled'; }
-    return this.snapshot();
+    return this.snapshot(undefined, showLocal);
   }
   async start(request) {
     if (this.gateway || this.wifiSession) throw new Error('already-running');
@@ -239,10 +338,12 @@ export class WebUiController {
     clearTimeout(this.retry);
     clearTimeout(this.wifiTimer);
     this.wifiSession = undefined; this.network = undefined;
+    const local = this.loopback;
+    this.loopback = undefined; this.loopbackError = undefined; this.loopbackRetryAt = undefined;
     this.state = 'stopping';
     try {
       const powerStopped = this.power.stop();
-      try { await this.gateway?.close(); } finally { await powerStopped; }
+      try { await Promise.all([this.gateway?.close(), local?.close()]); } finally { await powerStopped; }
     }
     catch (error) { this.state = 'error'; this.error = `停止失败：${error?.message ?? String(error)}`; throw error; }
     this.gateway = undefined; this.state = 'disabled'; this.error = undefined;

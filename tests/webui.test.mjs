@@ -515,3 +515,52 @@ test('mux relays duplex uplink items and ends the stream', { timeout: 10000 }, a
   assert.equal(gateway.mux.tasks.size, 0, 'settled streams have no lifetime beyond the end frame');
   ws.terminate();
 });
+
+test('negotiated uplink relays a large item once, followed by normal traffic on the same WSS', { timeout: 20000 }, async t => {
+  const adapter = {
+    createPeer: () => ({}), async releasePeer() {},
+    async *openStream(_endpoint, _payload, uplink) { for await (const value of uplink) yield value; },
+  };
+  const gateway = new WebUiGateway({ adapter, host: '127.0.0.1', port: 0, tls: testTls });
+  t.after(() => gateway.close());
+  const [origin] = await gateway.listen();
+  const cookie = await signIn(origin, gateway.password);
+  const connect = async parts => {
+    const ws = new WebSocket(origin.replace('https:', 'wss:') + '/api/remote.mux', {
+      headers: { cookie, origin, ...(parts ? { 'X-RemoteDSH-Mux-Parts': '1' } : {}) },
+    });
+    t.after(() => ws.terminate());
+    let negotiated;
+    ws.on('upgrade', response => { negotiated = response.headers['x-remotedsh-mux-parts']; });
+    await once(ws, 'open', { signal: t.signal });
+    assert.equal(negotiated, parts ? '1' : undefined);
+    return ws;
+  };
+  const ws = await connect(true);
+  const messages = on(ws, 'message', { signal: t.signal });
+  const next = async () => JSON.parse((await messages.next()).value[0].toString());
+  const streamId = 'echo';
+  ws.send(JSON.stringify({ type: 'open', streamId, endpoint: 'test/echo', payload: { args: {} } }));
+  const value = 'x'.repeat(17 * 1024 * 1024) + '中🌍';
+  const text = JSON.stringify({ type: 'item', streamId, value });
+  for (let i = 0; i < text.length; i += 65536) {
+    const piece = (i + 65536 >= text.length ? '=' : '+') + text.slice(i, i + 65536);
+    await new Promise((resolve, reject) => ws.send(piece, error => error ? reject(error) : resolve()));
+  }
+  const small = { type: 'item', streamId, value: 'still connected' };
+  ws.send(JSON.stringify(small));
+  ws.send(JSON.stringify({ type: 'end', streamId }));
+  const result = await next();
+  assert.equal(result.type, 'item');
+  assert.ok(result.value === value);
+  assert.deepEqual(await next(), small);
+  assert.deepEqual(await next(), { type: 'end', streamId });
+  assert.equal(ws.readyState, WebSocket.OPEN);
+  await messages.return();
+  for (const negotiated of [true, false]) {
+    const invalid = await connect(negotiated);
+    const closed = once(invalid, 'close', { signal: t.signal });
+    invalid.send(negotiated ? '=unexpected' : '+unnegotiated');
+    assert.equal((await closed)[0], 1008);
+  }
+});

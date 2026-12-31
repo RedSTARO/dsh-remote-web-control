@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "远程网页控制",
-    "description": "通过 HTTPS 和 WSS 访问完整 Web UI，端口固定为 3081，不限制客户端来源网段。DroidSpaces 上自动跟随 Wi-Fi 地址，支持固定 .local 名称。先配置证书，再在设置中开启。访问口令授予完整主机权限。"
+    "description": "通过 HTTPS 和 WSS 访问完整 Web UI，端口固定为 3081。DroidSpaces 默认同时监听全部 IPv4 和 IPv6 网卡，支持本机、Wi-Fi 和热点，公网也可能可达。先配置证书，再在设置中开启。访问口令授予完整主机权限。"
   }
 }

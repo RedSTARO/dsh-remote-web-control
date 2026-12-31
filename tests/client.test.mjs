@@ -125,6 +125,152 @@ const active = { ...disabled, state: 'active', urls: ['https://192.168.2.5:3081/
 const wifiUrl = 'https://remotedsh-123456abcdef.local:3081';
 const wifiStatus = { ...active, host: '10.42.0.10', wifiAuto: true, wifiFollowing: true, wifiPrefix: 23,
   wifiUrl, urls: [wifiUrl, 'https://10.42.0.10:3081'] };
+const wifiLinks = [
+  { name: 'wlan0', prefix: 23, ip: '10.42.0.10', url: 'https://10.42.0.10:3081' },
+  { name: 'wlan2', prefix: 24, ip: '10.44.172.75', url: 'https://10.44.172.75:3081' },
+];
+const dualStatus = { ...wifiStatus, dualStack: true, listenHost: '::', wifiLinks, caCertificate: testTls.caCertificate,
+  urls: [wifiUrl, ...wifiLinks.map(link => link.url)] };
+
+test('dual-stack host shows each wireless link, never offers a wildcard URL, and updates on handoff', async t => {
+  const loopbackUrl = 'https://127.0.0.1:3081';
+  let current = { ...dualStatus, loopbackUrl, urls: [...dualStatus.urls, 'https://[::]:3081', 'https://0.0.0.0:3081'] };
+  let timer;
+  const timers = { setTimeout(fn) { return timer = fn; }, clearTimeout(fn) { if (timer === fn) timer = null; } };
+  const f = await fixture(t, { timers, respond: () => current });
+  const links = () => f.root.root.findAllByType('a').filter(a => !a.props.download).map(a => a.props.href);
+  assert.deepEqual(links(), [loopbackUrl, ...dualStatus.urls]);
+  assert.match(f.text(), /\[::\]:3081/u);
+  assert.match(f.text(), /蜂窝网和 VPN/u);
+  assert.match(f.text(), /公网 IPv6/u);
+  assert.match(f.text(), /wlan0 · \/23/u);
+  assert.match(f.text(), /wlan2 · \/24/u);
+  assert.match(f.text(), /控制设备所在 Wi-Fi 或热点对应的 IP/u);
+  assert.match(f.text(), /不含 https:\/\/ 和 :3081/u);
+  assert.doesNotMatch(f.text(), /IP 栏只填|https:\/\/\[::\]|https:\/\/0\.0\.0\.0/u);
+  current = { ...dualStatus, loopbackUrl, wifiNameUnavailable: true };
+  await act(async () => { await timer(); });
+  assert.match(f.text(), /部分或全部网络暂时无法发布/u);
+  assert.deepEqual(links(), [loopbackUrl, ...dualStatus.urls]);
+  await f.input('公网 URL（可选，仅 HTTPS）', 'https://pending.example');
+  current = { ...dualStatus, loopbackUrl, host: wifiLinks[1].ip, wifiLinks: [wifiLinks[1]], urls: [wifiLinks[1].url],
+    wifiUrl: undefined, wifiNameUnavailable: true };
+  await act(async () => { await timer(); });
+  assert.deepEqual(links(), [loopbackUrl, wifiLinks[1].url]);
+  assert.match(f.text(), /暂时无法发布/u);
+  assert.doesNotMatch(f.text(), /wlan0|10\.42\.0\.10/u);
+  assert.equal(f.checkbox('公网 URL（可选，仅 HTTPS）').props.value, 'https://pending.example');
+  current = { ...dualStatus, loopbackUrl, host: '', wifiLinks: [], wifiUrl: undefined, urls: [] };
+  await act(async () => { await timer(); });
+  assert.deepEqual(links(), [loopbackUrl]);
+  assert.match(f.text(), /其他可达网卡仍可接收连接/u);
+  assert.doesNotMatch(f.text(), /本机已开启 · 等待内网地址|wlan2|10\.44\.172\.75/u);
+  await f.language('en');
+  assert.match(f.text(), /All interfaces · IPv4 and IPv6/u);
+  assert.match(f.text(), /Other reachable interfaces still accept connections/u);
+  current = { ...disabled, dualStack: true, wifiAuto: true, wifiFollowing: false, listenHost: '::' };
+  await f.click('Stop remote Web UI');
+  assert.deepEqual(links(), []);
+  assert.doesNotMatch(f.text(), /\[::\]:3081/u);
+  assert.match(f.text(), /public IPv6 address/u, 'warn before starting');
+});
+
+test('signed-in dual-stack settings show both networks as text without directing a remote device to loopback', async t => {
+  const f = await fixture(t, { remote: true, respond: () => dualStatus });
+  assert.deepEqual(f.root.root.findAllByType('a').filter(a => !a.props.download), []);
+  const labels = f.root.root.findAllByType('bdi').map(b => b.children[0]);
+  for (const url of dualStatus.urls) assert.ok(labels.includes(url), url);
+  assert.doesNotMatch(f.text(), /127\.0\.0\.1|localhost|IP 栏只填/u);
+  assert.match(f.text(), /添加地址/u);
+  assert.match(f.text(), /wlan2/u);
+  assert.match(f.text(), /wlan0/u);
+  assert.equal(f.button('停止远程 WebUI'), undefined);
+  await f.language('en');
+  assert.match(f.text(), /Wi-Fi and the hotspot work at the same time/u);
+  assert.match(f.text(), /public IPv6 address/u);
+  assert.deepEqual(f.calls.map(call => call.request), [{ action: 'status' }]);
+});
+
+test('host notes and domains survive polling; only a live domain is offered for direct access', async t => {
+  const direct = 'https://live.example.com:3081', proxy = 'https://proxy.example.com:8443';
+  let timer;
+  const timers = { setTimeout(fn) { return timer = fn; }, clearTimeout(fn) { if (timer === fn) timer = null; } };
+  let settings = { note: '家里', domain: 'next.example.com', publicUrl: '' };
+  const f = await fixture(t, { timers, respond(request) {
+    if (request.action === 'save') {
+      settings = { publicUrl: request.publicUrl ? proxy : '', ...(request.note && { note: request.note }), ...(request.domain && { domain: request.domain }) };
+    }
+    return { ...dualStatus, settings, domain: 'live.example.com', publicUrl: proxy, urls: [direct, proxy, ...dualStatus.urls] };
+  } });
+  const field = '直连域名（可选）', note = '备注（可选）', publicUrl = '公网 URL（可选，仅 HTTPS）';
+  assert.equal(f.checkbox(note).props.maxLength, 80);
+  assert.equal(f.checkbox(note).props.value, '家里');
+  assert.equal(f.checkbox(field).props.value, 'next.example.com');
+  assert.equal(f.checkbox(field).props.inputMode, 'url');
+  assert.notEqual(f.checkbox(publicUrl).props.type, 'url');
+  const links = () => f.root.root.findAllByType('a').filter(a => !a.props.download);
+  assert.deepEqual(links().map(a => a.props.href), [direct, proxy, ...dualStatus.urls]);
+  assert.equal(links()[0].parent.findByType('span').children[0], '直连域名');
+  assert.equal(links()[1].parent.findByType('span').children[0], '反向代理');
+  assert.ok(f.root.root.findAllByType('code').some(code => code.children[0] === 'live.example.com'));
+  await f.input(note, '  开发机  ');
+  await f.input(field, ' dsh.example.com ');
+  await f.input(publicUrl, 'proxy.example.com:8443');
+  await act(async () => { await timer(); });
+  await f.click('刷新状态');
+  assert.equal(f.checkbox(note).props.value, '  开发机  ');
+  assert.equal(f.checkbox(field).props.value, ' dsh.example.com ');
+  await f.click('保存设置');
+  assert.deepEqual(f.calls.at(-1).request, { action: 'save', note: '开发机', domain: 'dsh.example.com', port: 3081,
+    publicUrl: 'proxy.example.com:8443', turnOffDisplay: true, autoStart: false, clearPassword: false });
+  assert.ok(f.root.root.findAllByType('bdi').some(b => b.children[0] === '开发机'));
+  assert.equal(f.checkbox(publicUrl).props.value, proxy);
+  assert.equal(links()[0].props.href, direct);
+  await f.input(note, '');
+  await f.input(field, '');
+  await f.click('保存设置');
+  assert.equal(f.calls.at(-1).request.note, '');
+  assert.equal(f.calls.at(-1).request.domain, '');
+  assert.equal(f.checkbox(field).props.value, '');
+  assert.doesNotMatch(f.text(), /开发机/u);
+  await f.language('en');
+  assert.match(f.text(), /Direct domain \(optional\)/u);
+  assert.match(f.text(), /Note \(optional\)/u);
+  assert.match(f.text(), /Reverse proxy/u);
+});
+
+test('direct domain accepts a bare DNS name at start, but flags URLs, IPs and ports inline', async t => {
+  const f = await fixture(t);
+  const field = '直连域名（可选）';
+  assert.match(f.text(), /确认证书包含该域名/u);
+  for (const value of ['https://dsh.example', 'dsh.example:3081', 'localhost', '192.168.2.5', 'dsh.example/path']) {
+    await f.input(field, value);
+    await f.click('开启远程 WebUI');
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.checkbox(field).props['aria-invalid'], true);
+    assert.equal(f.checkbox(field).props['aria-describedby'], f.root.root.findByProps({ role: 'alert' }).props.id);
+  }
+  await f.input(field, 'dsh.example');
+  await f.input('备注（可选）', '工作站');
+  assert.equal(f.checkbox(field).props['aria-invalid'], false);
+  await f.click('开启远程 WebUI');
+  assert.equal(f.calls[1].request.domain, 'dsh.example');
+  assert.equal(f.calls[1].request.note, '工作站');
+});
+
+test('remote clients may edit notes and proxy origins but cannot request signing a domain', async t => {
+  const domain = 'dsh.example', direct = `https://${domain}:3081`;
+  const f = await fixture(t, { remote: true, respond: () => ({ ...dualStatus, domain, settings: { domain, note: '旧备注' }, urls: [direct, ...dualStatus.urls] }) });
+  assert.ok(f.root.root.findAllByType('bdi').some(node => node.children[0] === direct));
+  assert.equal(f.root.root.findAllByType('a').filter(a => !a.props.download).length, 0);
+  assert.doesNotMatch(f.text(), /直连域名（可选）/u);
+  await f.input('备注（可选）', '测试机');
+  await f.input('公网 URL（可选，仅 HTTPS）', 'proxy.example');
+  await f.click('保存设置');
+  assert.equal(f.calls[1].request.note, '测试机');
+  assert.equal(f.calls[1].request.publicUrl, 'proxy.example');
+  assert.ok(!Object.hasOwn(f.calls[1].request, 'domain'));
+});
 
 test('host settings download the exact CA as a named DER blob, then release it on stale status, stop and unmount', async t => {
   const { caCertificate } = testTls;
@@ -148,7 +294,8 @@ test('host settings download the exact CA as a named DER blob, then release it o
   assert.deepEqual(Buffer.from(await blob.arrayBuffer()), testCa.raw);
   assert.ok(f.root.root.findAllByType('code').some(code => code.children[0] === testCa.fingerprint256));
   assert.ok(!f.text().includes(caCertificate.derBase64));
-  assert.match(f.text(), /长按 RemoteDSH 图标 → 更换网址 → 导入证书/u);
+  assert.match(f.text(), /RemoteDSH 首页点“导入证书”/u);
+  assert.ok(f.root.root.findAllByType('code').some(code => code.children[0] === online.host));
   assert.match(f.text(), /对照主机屏幕/u);
   assert.match(f.text(), /https:\/\/192\.168\.2\.5:3081/u);
   await f.click('刷新状态');
@@ -175,18 +322,19 @@ test('signed-in remote settings offer the stable URL, localize certificate instr
   const { href } = link.props;
   assert.equal(link.props.download, testTls.caCertificate.filename);
   assert.deepEqual(Buffer.from(await resolveObjectURL(href).arrayBuffer()), testCa.raw);
-  assert.ok(f.root.root.findAllByType('code').some(code => code.children[0] === wifiUrl));
+  assert.ok(f.root.root.findAllByType('bdi').some(node => node.children[0] === wifiUrl));
+  assert.ok(f.root.root.findAllByType('code').some(code => code.children[0] === wifiStatus.host));
   assert.match(f.text(), /可信主机的本地设置/u);
-  assert.match(f.text(), /不要填到「原有网址」/u);
+  assert.match(f.text(), /“IP 或域名”中填写/u);
   assert.match(f.text(), /勾选确认，点「信任并保存」/u);
-  assert.match(f.text(), /设备列表中找到这台主机，点「连接」，用该主机的访问口令登录/u);
-  assert.match(f.text(), /在设备详情中改用上方的当前 Wi-Fi 地址/u);
+  assert.match(f.text(), /点主机卡片，用这台主机的访问口令登录/u);
+  assert.match(f.text(), /留空地址使用自动发现/u);
   await f.language('en');
   assert.match(f.text(), /Import certificate/u);
   assert.match(f.text(), /SHA-256 fingerprint/u);
   assert.match(f.text(), /check the box and tap Trust and save/u);
-  assert.match(f.text(), /device list, tap Connect for this host and sign in/u);
-  assert.match(f.text(), /open the device details and switch/u);
+  assert.match(f.text(), /Tap the host card and sign in/u);
+  assert.match(f.text(), /leave the address blank for automatic discovery/u);
   assert.equal(f.root.root.findByType('a').props.href, href);
   assert.deepEqual(f.calls.map(call => call.request), [{ action: 'status' }]);
   current = { ok: false, status: 401 };
@@ -199,7 +347,7 @@ test('signed-in remote settings offer the stable URL, localize certificate instr
 test('waiting and retrying Wi-Fi states never prompt users to press the disabled Start button', async t => {
   let current = { ...disabled, state: 'waiting', wifiAuto: true, wifiFollowing: true };
   const f = await fixture(t, { respond: () => current, timers: { setTimeout, clearTimeout } });
-  assert.match(f.text(), /Wi-Fi 连接恢复并开启 HTTPS 后即可下载证书/u);
+  assert.match(f.text(), /Wi-Fi 或手机热点就绪并开启 HTTPS 后即可下载证书/u);
   assert.equal(f.button('开启远程 WebUI').props.disabled, true);
   current = { ...current, state: 'error', error: 'Wi-Fi HTTPS: no certificate' };
   await f.click('刷新状态');
@@ -209,6 +357,31 @@ test('waiting and retrying Wi-Fi states never prompt users to press the disabled
   await f.language('en');
   assert.match(f.text(), /host is retrying automatically/u);
   assert.doesNotMatch(f.text(), /Start remote Web UI on the host/u);
+});
+
+test('Android phone-only access works without a LAN and is not offered after Stop', async t => {
+  const loopbackUrl = 'https://127.0.0.1:3081';
+  let current = { ...disabled, host: '', state: 'active', wifiAuto: true, wifiFollowing: true, loopbackUrl, caCertificate: testTls.caCertificate };
+  const f = await fixture(t, { respond: () => current, timers: { setTimeout, clearTimeout } });
+  assert.match(f.text(), /本机已开启/u);
+  assert.match(f.text(), /仅限安卓宿主机/u);
+  assert.match(f.text(), /其他设备：请等 Wi-Fi 或热点/u);
+  assert.match(f.text(), /使用本机地址（localhost）/u);
+  assert.doesNotMatch(f.text(), /https:\/\/:3081|当前内网地址/u);
+  assert.equal(f.button('开启远程 WebUI').props.disabled, true);
+  assert.ok(f.root.root.findAllByType('a').some(a => a.props.href === loopbackUrl));
+  assert.ok(f.root.root.findAllByType('a').some(a => a.props.download));
+  current = { ...wifiStatus, loopbackUrl, caCertificate: testTls.caCertificate };
+  await f.click('刷新状态');
+  assert.deepEqual(f.root.root.findAllByType('a').filter(a => !a.props.download).map(a => a.props.href), [loopbackUrl, ...wifiStatus.urls]);
+  assert.match(f.text(), /其他设备：保留 HTTPS/u);
+  current = { ...wifiStatus, loopbackError: 'localhost HTTPS: busy' };
+  await f.click('刷新状态');
+  assert.match(f.text(), /本机入口暂不可用/u);
+  assert.doesNotMatch(f.text(), /127\.0\.0\.1/u);
+  current = { ...disabled, wifiAuto: true, wifiFollowing: false };
+  await f.click('停止远程 WebUI');
+  assert.doesNotMatch(f.text(), /127\.0\.0\.1|本机入口暂不可用/u);
 });
 
 test('local Wi-Fi status updates automatically without losing a draft or offering stale links', async t => {
@@ -237,18 +410,25 @@ test('local Wi-Fi status updates automatically without losing a draft or offerin
   await act(async () => { request = f.button('刷新状态').props.onClick(); });
   assert.deepEqual(links(), []);
   await act(async () => {
-    delayed.resolve({ ...wifiStatus, host: '192.168.2.5', wifiPrefix: 24, urls: [wifiUrl, 'https://192.168.2.5:3081'] });
+    delayed.resolve({ ...wifiStatus, host: '10.44.172.75', wifiInterface: 'wlan2', wifiPrefix: 24, urls: [wifiUrl, 'https://10.44.172.75:3081'] });
     await request;
   });
-  assert.deepEqual(links(), [wifiUrl, 'https://192.168.2.5:3081']);
+  assert.deepEqual(links(), [wifiUrl, 'https://10.44.172.75:3081']);
+  assert.match(f.text(), /wlan2/u);
+  assert.match(f.text(), /“网关”通常是主机 IP/u);
+  assert.ok(f.root.root.findAllByType('code').some(code => code.children[0] === '10.44.172.75'));
+  assert.doesNotMatch(f.text(), /wlan0|10\.42\.0\.10/u);
   assert.equal(f.checkbox('公网 URL（可选，仅 HTTPS）').props.value, 'https://pending.example');
   reply = { ...wifiStatus, state: 'waiting', urls: [], host: '', wifiUrl: undefined, wifiPrefix: undefined };
   await tick();
   assert.match(f.text(), /等待 Wi-Fi/u);
+  assert.doesNotMatch(f.text(), /wlan2|10\.44\.172\.75/u);
   assert.deepEqual(links(), []);
   reply = { ...wifiStatus, wifiUrl: undefined, wifiNameUnavailable: true, urls: [wifiStatus.urls[1]] };
   await tick();
   assert.match(f.text(), /暂时无法发布/u);
+  assert.match(f.text(), /添加地址/u);
+  assert.ok(f.root.root.findAllByType('code').some(code => code.children[0] === wifiStatus.host));
   assert.deepEqual(links(), [wifiStatus.urls[1]]);
   reply = { ...disabled, wifiAuto: true, wifiFollowing: false };
   await f.click('停止远程 WebUI');
@@ -259,7 +439,7 @@ test('remote settings display the stable URL as text with migration steps, never
   const f = await fixture(t, { remote: true, respond: () => wifiStatus });
   assert.ok(f.text().includes(wifiUrl));
   assert.ok(f.text().includes('https://10.42.0.10:3081'));
-  assert.match(f.text(), /更换网址/u);
+  assert.match(f.text(), /添加地址/u);
   assert.equal(f.root.root.findAllByType('a').length, 0);
   assert.equal(f.button('停止远程 WebUI'), undefined);
 });
@@ -276,7 +456,7 @@ test('stock Desktop needs no native bridge: status, start, clickable URLs, passw
   assert.deepEqual(f.calls.map(call => call.request), [{ action: 'status' }]);
   assert.equal(f.button('停止远程 WebUI').props.disabled, true);
   await f.click('开启远程 WebUI');
-  assert.deepEqual(f.calls[1].request, { action: 'start', host: '0.0.0.0', port: 3081, publicUrl: '', turnOffDisplay: true });
+  assert.deepEqual(f.calls[1].request, { action: 'start', host: '0.0.0.0', port: 3081, note: '', domain: '', publicUrl: '', turnOffDisplay: true });
   assert.equal(f.button('开启远程 WebUI').props.disabled, true);
   const password = f.root.root.findByType('textarea');
   assert.equal(password.props.value, 'random-secret-for-manual-copy'); assert.equal(password.props.readOnly, true);
@@ -343,7 +523,7 @@ test('remote settings show the live listener but edit and save the next start wi
   await act(async () => { f.checkbox('DSH 启动时自动开启').props.onChange({ target: { checked: true } }); });
   await act(async () => { f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）').props.onChange({ target: { checked: false } }); });
   await f.click('保存设置');
-  assert.deepEqual(f.calls[1].request, { action: 'save', host: '::', port: 3081, publicUrl: 'https://remote.example.test', autoStart: true, turnOffDisplay: false, clearPassword: false, password: 'test-only-password' });
+  assert.deepEqual(f.calls[1].request, { action: 'save', host: '::', port: 3081, note: '', publicUrl: 'https://remote.example.test', autoStart: true, turnOffDisplay: false, clearPassword: false, password: 'test-only-password' });
   for (const call of f.calls) assert.equal(call.url, '/remote-web-control/control');
   assert.match(f.text(), /设置已保存/u);
   assert.doesNotMatch(f.text(), /test-only-password/u);
@@ -552,7 +732,7 @@ test('desktop always starts on 3081 even if a previous status reported port zero
   await f.input('监听地址（证书对应的内网 IPv4）', '192.168.2.5');
   await f.input('公网 URL（可选，仅 HTTPS）', 'https://remote.example.com');
   await f.click('开启远程 WebUI');
-  assert.deepEqual(f.calls[1].request, { action: 'start', host: '192.168.2.5', port: 3081, publicUrl: 'https://remote.example.com', turnOffDisplay: true });
+  assert.deepEqual(f.calls[1].request, { action: 'start', host: '192.168.2.5', port: 3081, note: '', domain: '', publicUrl: 'https://remote.example.com', turnOffDisplay: true });
 });
 
 test('display-off preference defaults on, persists with save, and rides start', async t => {
@@ -565,10 +745,10 @@ test('display-off preference defaults on, persists with save, and rides start', 
   assert.equal(box.props['aria-checked'], false);
   assert.equal(f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）').props.checked, false);
   await f.click('开启远程 WebUI');
-  assert.deepEqual(f.calls[1].request, { action: 'start', host: '0.0.0.0', port: 3081, publicUrl: '', turnOffDisplay: false });
+  assert.deepEqual(f.calls[1].request, { action: 'start', host: '0.0.0.0', port: 3081, note: '', domain: '', publicUrl: '', turnOffDisplay: false });
   await f.click('停止远程 WebUI');
   await f.click('保存设置');
-  assert.deepEqual(f.calls[3].request, { action: 'save', host: '0.0.0.0', port: 3081, publicUrl: '', turnOffDisplay: false, autoStart: false, clearPassword: false });
+  assert.deepEqual(f.calls[3].request, { action: 'save', host: '0.0.0.0', port: 3081, note: '', domain: '', publicUrl: '', turnOffDisplay: false, autoStart: false, clearPassword: false });
 });
 
 test('a saved display-off preference is restored from status', async t => {

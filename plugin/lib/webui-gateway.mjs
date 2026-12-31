@@ -2,7 +2,9 @@ import { createServer } from 'node:https';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createHash, createHmac, randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto';
-import { loadLanTls } from './lan-tls.mjs';
+import { canonicalIp, isLoopback, loadLanTls } from './lan-tls.mjs';
+import { normalizeDomain } from './domain.mjs';
+import { sameWifi } from './wifi.mjs';
 import { WebUiMux } from './webui-mux.mjs';
 import { listRemoteDirectories } from './remote-directories.mjs';
 import { CONTROL_PATH, ControlError, handleControl } from './control-route.mjs';
@@ -41,6 +43,18 @@ const COOKIE = '__Host-dsh_remote_web';
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const DISCOVERY_HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
 
+function authority(ip, port) { return `${ip.includes(':') ? `[${ip}]` : ip}:${port}`; }
+
+function verifyDomain(domain, tls) {
+  if (domain && !new X509Certificate(tls.cert).checkHost(domain, { subject: 'never', wildcards: false })) {
+    throw new Error('直连域名与 HTTPS 证书不匹配，请先为该域名签发证书');
+  }
+}
+
+function localRequest(req) {
+  return isLoopback(canonicalIp(req.socket.localAddress)) && isLoopback(canonicalIp(req.socket.remoteAddress));
+}
+
 export const LAN_PORT = 3081;
 export function validateListenerPort(host, port, tls) {
   if (port === LAN_PORT) return;
@@ -62,20 +76,33 @@ function cookieToken(header) {
 /** HTTPS adapter for the current Host. The authenticated user is this Host's owner. */
 export class WebUiGateway {
   #probeKey;
-  constructor({ adapter, host, port, publicUrl, password, control, probeKey = randomBytes(32).toString('hex'), tls = loadLanTls(), isCurrent, publish }) {
+  constructor({ adapter, host, port, domain = '', publicUrl, password, control, probeKey = randomBytes(32).toString('hex'), tls = loadLanTls(), isCurrent, publish, interfaces }) {
     if (!isProbeKey(probeKey)) throw new TypeError('Invalid RemoteDSH probe key');
-    // Migrate the old wildcard listener without advertising every mobile/VPN
-    // interface or binding an address that is not in the certificate.
-    if (!['0.0.0.0', '::', tls.ip].includes(host)) throw new Error('监听地址与内网 HTTPS 证书不匹配');
+    // The host policy supplies a verified multi-address identity. An old
+    // wildcard setting by itself must not widen a fixed-address deployment.
+    this.dualStack = tls.dualStack === true;
+    if (this.dualStack ? host !== '::' || !interfaces || !isCurrent || !tls.localName : !['0.0.0.0', '::', tls.ip].includes(host)) {
+      throw new Error('监听地址与内网 HTTPS 证书不匹配');
+    }
     validateListenerPort(host, port, tls);
-    this.adapter = adapter; this.host = tls.ip; this.port = port;
+    this.adapter = adapter; this.host = this.dualStack ? '::' : tls.ip; this.port = port;
     this.caCertificate = tls.caCertificate;
+    this.loopback = tls.loopback === true;
+    this.domain = normalizeDomain(domain);
+    if (this.loopback && (host !== '127.0.0.1' || tls.ip !== host || tls.localName || this.domain || publicUrl || publish)) {
+      throw new Error('本机入口只能绑定回环地址');
+    }
+    if (!this.dualStack) verifyDomain(this.domain, tls);
     if (tls.localName && isCurrent) {
       if (!/^remotedsh-[0-9a-f]{12}\.local$/u.test(tls.localName)
           || !new X509Certificate(tls.cert).checkHost(tls.localName, { subject: 'never', wildcards: false })) {
         throw new Error('Wi-Fi 名称与 HTTPS 证书不匹配');
       }
-      this.wifi = { ip: tls.ip, prefix: tls.prefix, localName: tls.localName, isCurrent };
+      if (this.dualStack) {
+        this.isCurrent = isCurrent;
+        this.publications = new Map();
+        this.setInterfaces(interfaces, tls);
+      } else this.wifi = { ip: tls.ip, prefix: tls.prefix, localName: tls.localName, isCurrent };
       this.publish = publish;
     }
     this.control = control;
@@ -86,7 +113,13 @@ export class WebUiGateway {
     this.#probeKey = probeKey;
     this.sessions = new Map(); this.sockets = new Set(); this.tasks = new Set();
     this.mux = new WebUiMux({ adapter });
-    this.server = createServer({ cert: tls.cert, key: tls.key, minVersion: 'TLSv1.2', handshakeTimeout: 8000,
+    this.server = this.createListener(tls, isCurrent);
+    // Both localhost address families share the same sessions and WebSockets.
+    // A resolver can choose a different family on the next connection.
+    if (this.loopback) this.server6 = this.createListener(tls, isCurrent);
+  }
+  createListener(tls, isCurrent) {
+    const server = createServer({ cert: tls.cert, key: tls.key, minVersion: 'TLSv1.2', handshakeTimeout: 8000,
       maxHeaderSize: 65536 }, (req, res) => {
       if (!this.hostAllowed(req)) { res.writeHead(421); res.end(); return; }
       res.setHeader('permissions-policy', 'microphone=(self), camera=()');
@@ -104,15 +137,16 @@ export class WebUiGateway {
       const task = Promise.race([handled, closed]);
       this.tasks.add(task); task.finally(() => this.tasks.delete(task));
     });
-    this.server.prependListener('connection', socket => {
+    server.prependListener('connection', socket => {
       // Reachable clients may sign in from any subnet. Only the local binding
       // must still be current; HTTPS and WSS keep their authentication checks.
-      if (this.closing || (isCurrent && !isCurrent())) { socket.destroy(); return; }
+      if (this.closing || (isCurrent && !isCurrent()) || (this.loopback && socket.remoteAddress !== '::1'
+        && !socket.remoteAddress?.startsWith('127.'))) { socket.destroy(); return; }
       this.sockets.add(socket); socket.once('close', () => this.sockets.delete(socket));
       socket.on('error', () => socket.destroy());
     });
-    this.server.on('clientError', (_error, socket) => socket.destroy());
-    this.server.on('upgrade', (req, socket, head) => {
+    server.on('clientError', (_error, socket) => socket.destroy());
+    server.on('upgrade', (req, socket, head) => {
       socket.on('error', () => socket.destroy());
       try {
         if (!this.hostAllowed(req)) return socket.destroy();
@@ -126,22 +160,49 @@ export class WebUiGateway {
         this.mux.handleUpgrade(req, socket, head, this.getPeer(session));
       } catch { socket.destroy(); }
     });
+    return server;
   }
-  async listen() {
-    await new Promise((resolve, reject) => {
-      const fail = error => reject(error);
-      this.server.once('error', fail);
+  bind(server, host) {
+    return new Promise((resolve, reject) => {
+      server.once('error', reject);
       // Node propagates the context of listen() to HTTPS and upgraded sockets,
       // including listeners recreated on auto-start, retry or a Wi-Fi change.
-      const bind = () => this.server.listen(this.port, this.host, () => { this.server.off('error', fail); resolve(); });
+      const bind = () => server.listen({ port: this.port, host, ipv6Only: false }, () => { server.off('error', reject); resolve(); });
       if (this.adapter.registerListener) this.adapter.registerListener(bind);
       else bind();
     });
+  }
+  async listen() {
+    await this.bind(this.server, this.host);
     this.port = this.server.address().port;
+    if (this.server6) {
+      try { await this.bind(this.server6, '::1'); }
+      catch (error) {
+        // IPv6 can be disabled in the container. Never widen the bind to ::.
+        if (!['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT'].includes(error.code)) throw error;
+        this.server6 = undefined;
+      }
+    }
     await this.refreshPublication();
     return this.urls();
   }
   async refreshPublication() {
+    if (this.dualStack) {
+      if (!this.publish || this.closing) return;
+      for (const link of this.wifiLinks) {
+        const entry = this.publications.get(link.ip);
+        if (entry?.publication?.active || Date.now() < (entry?.retryAt ?? 0)) continue;
+        const next = { localName: this.localName, retryAt: Date.now() + 15_000 };
+        this.publications.set(link.ip, next);
+        const isCurrent = () => !this.closing && this.isCurrent() && this.publications.get(link.ip) === next;
+        try {
+          const publication = await this.publish({ ...link, localName: this.localName, isCurrent });
+          if (isCurrent()) next.publication = publication;
+          else publication.close();
+        } catch { /* Retry only this interface. IP access is independent of mDNS. */ }
+      }
+      return;
+    }
     if (!this.publish || this.closing || this.publication?.active || Date.now() < (this.retryNameAt ?? 0) || !this.wifi.isCurrent()) return;
     this.retryNameAt = Date.now() + 15_000;
     try {
@@ -151,13 +212,75 @@ export class WebUiGateway {
     }
     catch { /* Wi-Fi may forbid multicast. Keep serving the certified IP and retry independently. */ }
   }
-  get origin() { return new URL(`https://${this.host}:${this.port}`).origin; }
-  get wifiUrl() { return this.publication?.active ? `https://${this.wifi.localName}:${this.port}` : undefined; }
-  urls() { return [...new Set([this.publicUrl, this.wifiUrl, this.origin].filter(Boolean))]; }
-  connectionUrls() { return this.host.startsWith('127.') ? [] : [this.wifiUrl, this.origin].filter(Boolean); }
+  // A new certificate is installed for future handshakes without replacing
+  // the listening socket or interrupting unrelated HTTPS/WSS sessions.
+  setInterfaces(snapshot, tls) {
+    if (tls) {
+      if (!tls.dualStack || !tls.localName || !tls.ips.includes('127.0.0.1') || !tls.ips.includes('::1')) {
+        throw new Error('缺少双栈 HTTPS 证书');
+      }
+      verifyDomain(this.domain, tls);
+      if (this.server) {
+        this.server.setSecureContext({ cert: tls.cert, key: tls.key, minVersion: 'TLSv1.2' });
+        if (this.caCertificate.fingerprint256 !== tls.caCertificate.fingerprint256) this.revokeNow();
+      }
+      this.caCertificate = tls.caCertificate;
+      this.certifiedIps = new Set(tls.ips);
+      this.localName = tls.localName;
+      this.expires = tls.expires;
+    }
+    const allowed = new Set(snapshot.ips.filter(ip => this.certifiedIps.has(ip)));
+    const links = snapshot.links.filter(link => allowed.has(link.ip));
+    const retired = new Set([...(this.allowedIps ?? [])].filter(ip => !allowed.has(ip)));
+    for (const old of this.wifiLinks ?? []) {
+      if (!links.some(link => sameWifi(old, link))) retired.add(old.ip);
+    }
+    this.allowedIps = allowed;
+    this.wifiLinks = links;
+    for (const [ip, entry] of this.publications) {
+      if (retired.has(ip) || (tls && entry.localName !== this.localName)) {
+        this.publications.delete(ip);
+        entry.publication?.close();
+      }
+    }
+    if (!retired.size) return;
+    for (const [token, session] of this.sessions) if (retired.has(session.ip)) this.revokeSession(token);
+    for (const socket of this.sockets) if (retired.has(canonicalIp(socket.localAddress))) socket.destroy();
+  }
+  get origin() { return `https://${authority(this.dualStack ? this.wifiLinks[0]?.ip ?? '127.0.0.1' : this.host, this.port)}`; }
+  get wifiUrl() {
+    if (this.dualStack) return this.wifiLinks.some(link => this.publications.get(link.ip)?.publication?.active)
+      ? `https://${this.localName}:${this.port}` : undefined;
+    return this.publication?.active ? `https://${this.wifi.localName}:${this.port}` : undefined;
+  }
+  get wifiNameUnavailable() {
+    if (this.dualStack) return this.wifiLinks.some(link => !this.publications.get(link.ip)?.publication?.active);
+    return Boolean(this.wifi && !this.wifiUrl);
+  }
+  get shareLinks() {
+    return this.wifiLinks.map(({ ip, name, prefix }) => ({ ip, name, prefix, url: `https://${ip}:${this.port}` }));
+  }
+  urls() {
+    const addresses = this.dualStack ? this.connectionUrls() : [this.wifiUrl, this.origin];
+    const direct = this.domain && `https://${this.domain}:${this.port}`;
+    return [...new Set([this.publicUrl, direct, ...addresses].filter(Boolean))];
+  }
+  connectionUrls() {
+    if (this.dualStack) return [this.wifiUrl, ...this.shareLinks.map(link => link.url)].filter(Boolean);
+    return this.host.startsWith('127.') ? [] : [this.wifiUrl, this.origin].filter(Boolean);
+  }
   hostAllowed(req) {
-    return req.socket.encrypted === true && (req.headers.host === `${this.host}:${this.port}`
-      || Boolean(this.wifi && req.headers.host === `${this.wifi.localName}:${this.port}`));
+    const host = req.headers.host;
+    const direct = Boolean(this.domain) && host === `${this.domain}:${this.port}`;
+    if (this.dualStack) {
+      const ip = canonicalIp(req.socket.localAddress);
+      if (!req.socket.encrypted || !this.allowedIps.has(ip) || Date.now() >= this.expires) return false;
+      if (isLoopback(ip)) return localRequest(req) && (direct || host === authority(ip, this.port) || host === `localhost:${this.port}`);
+      return direct || host === authority(ip, this.port) || (host === `${this.localName}:${this.port}` && this.wifiLinks.some(link => link.ip === ip));
+    }
+    return req.socket.encrypted === true && (direct || host === `${this.host}:${this.port}`
+      || (this.loopback && (host === `localhost:${this.port}` || host === `[::1]:${this.port}`))
+      || Boolean(this.wifi && host === `${this.wifi.localName}:${this.port}`));
   }
   get clients() { return this.sessions.size; }
   getSession(req) {
@@ -183,13 +306,16 @@ export class WebUiGateway {
   originAllowed(req) {
     const origin = req.headers.origin;
     if (origin === undefined) return true;
-    return origin === `https://${req.headers.host}` || (origin === this.publicOrigin && req.headers.host === `${this.host}:${this.port}`);
+    if (origin === `https://${req.headers.host}`) return true;
+    if (origin !== this.publicOrigin) return false;
+    if (this.dualStack) return this.wifiLinks.some(link => req.headers.host === authority(link.ip, this.port));
+    return req.headers.host === `${this.host}:${this.port}`;
   }
   setCookie(req, res) {
     const token = secret();
     const timer = setTimeout(() => this.revokeSession(token), SESSION_MS);
     timer.unref();
-    this.sessions.set(token, { host: req.headers.host, expires: Date.now() + SESSION_MS, timer, sockets: new Set() });
+    this.sessions.set(token, { host: req.headers.host, ip: canonicalIp(req.socket.localAddress), expires: Date.now() + SESSION_MS, timer, sockets: new Set() });
     res.setHeader('set-cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Secure; Max-Age=${String(SESSION_MS / 1000)}`);
   }
   async handle(req, res, signal) {
@@ -241,7 +367,7 @@ export class WebUiGateway {
         if (!this.originAllowed(req)) throw new ControlError(403, 'cross-origin');
       };
       // This route is not forwarded to the Host's local-only start/stop handler.
-      return handleControl(req, res, body => this.control(body, admit), admit);
+      return handleControl(req, res, body => this.control(body, admit, this.dualStack && localRequest(req)), admit);
     }
     const session = this.getSession(req);
     if (!session) {
@@ -340,7 +466,9 @@ export class WebUiGateway {
   async close() {
     this.closing = true;
     this.publication?.close();
-    const closed = new Promise(resolve => this.server.close(() => resolve()));
+    for (const entry of this.publications?.values() ?? []) entry.publication?.close();
+    this.publications?.clear();
+    const closed = Promise.all([this.server, this.server6].filter(Boolean).map(server => new Promise(resolve => server.close(() => resolve()))));
     this.revokeNow();
     await this.mux.close();
     await closed;
