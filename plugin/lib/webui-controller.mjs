@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { isProbeKey, validateListenerPort, WebUiGateway } from './webui-gateway.mjs';
-import { createWindowsPower } from './windows-power.mjs';
+import { createPower } from './power.mjs';
 import { ControlError } from './control-route.mjs';
 import { sameWifi } from './wifi.mjs';
 import { normalizeDomain, normalizePublicUrl } from './domain.mjs';
@@ -51,7 +51,7 @@ function validatePassword(password) {
 
 /** Owns the listener and its persisted remote access grant. */
 export class WebUiController {
-  constructor({ adapter, config, credentials, power = createWindowsPower(), tls, wifi }) {
+  constructor({ adapter, config, credentials, power = createPower(), tls, wifi }) {
     this.adapter = adapter; this.config = { ...config }; this.credentials = credentials;
     this.tls = tls;
     this.wifi = wifi;
@@ -101,7 +101,7 @@ export class WebUiController {
     }
   }
   // A host-controlled policy, never a value selected by an incoming request.
-  // Explicit TLS fixtures and ordinary non-DroidSpaces hosts keep fixed mode.
+  // Injected test identities and explicit fixed deployments keep fixed mode.
   get followWifi() { return Boolean(this.wifi && !this.tls); }
   get dualStack() { return this.followWifi && this.wifi.dualStack === true; }
 
@@ -110,7 +110,7 @@ export class WebUiController {
     const active = this.gateway;
     if (active && (!active.server.listening || Date.now() >= active.expires)) {
       this.gateway = undefined;
-      await active.close();
+      try { await active.close(); } finally { await this.power.stop(); }
     }
     const snapshot = this.wifi.current();
     const gateway = this.gateway;
@@ -143,6 +143,7 @@ export class WebUiController {
         }
         this.gateway = next;
         this.activeTurnOffDisplay = session.turnOffDisplay;
+        this.power.start({ turnOffDisplay: session.turnOffDisplay });
       }
       this.renewAt = tls.renewAt;
     }
@@ -249,7 +250,9 @@ export class WebUiController {
       ...(loopbackUrl ? { loopbackUrl } : {}),
       ...(showLocal && this.loopbackError ? { loopbackError: this.loopbackError } : {}),
       ...(caCertificate ? { caCertificate } : {}),
-      ...(this.dualStack ? { dualStack: true, listenHost: '::', wifiLinks: shared?.shareLinks ?? [] } : {}),
+      ...(this.dualStack ? { dualStack: true, listenHost: shared?.host ?? '::', wifiLinks: shared?.shareLinks ?? [],
+        ...(showLocal && shared ? { otherAddresses: shared.otherAddresses } : {}) } : {}),
+      displayControl: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'mac' : 'system',
       ...(this.followWifi ? { wifiAuto: true, wifiFollowing: Boolean(this.wifiSession), wifiPrefix: primary?.prefix,
         wifiInterface: primary?.name,
         wifiUrl: this.gateway?.wifiUrl, wifiNameUnavailable: this.gateway?.wifiNameUnavailable ?? false } : {}),

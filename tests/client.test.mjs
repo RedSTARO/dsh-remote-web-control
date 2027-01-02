@@ -145,7 +145,8 @@ test('dual-stack host shows each wireless link, never offers a wildcard URL, and
   assert.match(f.text(), /公网 IPv6/u);
   assert.match(f.text(), /wlan0 · \/23/u);
   assert.match(f.text(), /wlan2 · \/24/u);
-  assert.match(f.text(), /控制设备所在 Wi-Fi 或热点对应的 IP/u);
+  assert.match(f.text(), /所在局域网对应的 IPv4 地址/u);
+  assert.doesNotMatch(f.text(), /DroidSpaces|安卓宿主机/u);
   assert.match(f.text(), /不含 https:\/\/ 和 :3081/u);
   assert.doesNotMatch(f.text(), /IP 栏只填|https:\/\/\[::\]|https:\/\/0\.0\.0\.0/u);
   current = { ...dualStatus, loopbackUrl, wifiNameUnavailable: true };
@@ -175,6 +176,24 @@ test('dual-stack host shows each wireless link, never offers a wildcard URL, and
   assert.match(f.text(), /public IPv6 address/u, 'warn before starting');
 });
 
+test('address refresh, desktop power controls and IPv4 fallback describe the actual host', async t => {
+  let current = { ...dualStatus, state: 'waiting', displayControl: 'windows' };
+  const f = await fixture(t, { timers: { setTimeout, clearTimeout }, respond: () => current });
+  assert.match(f.text(), /正在更新网卡地址和 HTTPS 证书/u);
+  assert.doesNotMatch(f.text(), /等待 Wi-Fi/u);
+  assert.ok(f.checkbox('开启远程访问时关闭主机显示器（熄屏，仅 Windows）'));
+  current = { ...dualStatus, displayControl: 'mac', otherAddresses: ['https://[fd01::12]:3081', 'http://unsafe.test', 'https://0.0.0.0:3081'] };
+  await f.click('刷新状态');
+  assert.ok(f.checkbox('允许主机显示器按系统设置熄屏'));
+  const hrefs = () => f.root.root.findAllByType('a').map(a => a.props.href);
+  assert.ok(hrefs().includes('https://[fd01::12]:3081'));
+  assert.ok(!hrefs().some(url => /unsafe|0\.0\.0\.0/u.test(url)));
+  current = { ...dualStatus, displayControl: 'system', listenHost: '0.0.0.0' };
+  await f.click('刷新状态');
+  assert.match(f.text(), /系统未提供 IPv6/u);
+  assert.doesNotMatch(f.text(), /\[::\]:3081|关闭主机显示器|允许主机显示器/u);
+});
+
 test('signed-in dual-stack settings show both networks as text without directing a remote device to loopback', async t => {
   const f = await fixture(t, { remote: true, respond: () => dualStatus });
   assert.deepEqual(f.root.root.findAllByType('a').filter(a => !a.props.download), []);
@@ -186,7 +205,7 @@ test('signed-in dual-stack settings show both networks as text without directing
   assert.match(f.text(), /wlan0/u);
   assert.equal(f.button('停止远程 WebUI'), undefined);
   await f.language('en');
-  assert.match(f.text(), /Wi-Fi and the hotspot work at the same time/u);
+  assert.match(f.text(), /Wi-Fi, Ethernet and hotspots can work at the same time/u);
   assert.match(f.text(), /public IPv6 address/u);
   assert.deepEqual(f.calls.map(call => call.request), [{ action: 'status' }]);
 });
@@ -283,7 +302,7 @@ test('host settings download the exact CA as a named DER blob, then release it o
   } });
   const download = () => f.root.root.findAllByType('a').find(a => a.props.download);
   assert.equal(download(), undefined);
-  assert.match(f.text(), /provision\.sh/u);
+  assert.match(f.text(), /node provision\.mjs/u);
   await f.click('开启远程 WebUI');
   const { href, download: filename } = download().props;
   assert.match(href, /^blob:/u);
@@ -359,12 +378,12 @@ test('waiting and retrying Wi-Fi states never prompt users to press the disabled
   assert.doesNotMatch(f.text(), /Start remote Web UI on the host/u);
 });
 
-test('Android phone-only access works without a LAN and is not offered after Stop', async t => {
+test('host-only access works without a LAN and is not offered after Stop', async t => {
   const loopbackUrl = 'https://127.0.0.1:3081';
   let current = { ...disabled, host: '', state: 'active', wifiAuto: true, wifiFollowing: true, loopbackUrl, caCertificate: testTls.caCertificate };
   const f = await fixture(t, { respond: () => current, timers: { setTimeout, clearTimeout } });
   assert.match(f.text(), /本机已开启/u);
-  assert.match(f.text(), /仅限安卓宿主机/u);
+  assert.match(f.text(), /仅限本机访问/u);
   assert.match(f.text(), /其他设备：请等 Wi-Fi 或热点/u);
   assert.match(f.text(), /使用本机地址（localhost）/u);
   assert.doesNotMatch(f.text(), /https:\/\/:3081|当前内网地址/u);

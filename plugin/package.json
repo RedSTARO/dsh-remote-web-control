@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-remote-web-control",
-  "version": "0.7.0",
+  "version": "0.7.0+portable.1",
   "private": true,
   "type": "module",
-  "description": "Serve DSH over HTTPS and WSS on port 3081. On DroidSpaces, listen on all IPv4 and IPv6 interfaces including Wi-Fi, hotspot and localhost.",
+  "description": "Serve DSH over HTTPS and WSS on all IPv4 and IPv6 interfaces on port 3081. Automatically renew the host certificate when addresses change.",
   "license": "MIT",
   "exports": {
     ".": "./index.js",
@@ -11,7 +11,7 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "lib/*.mjs", "cordis.patch.yml", "locale/*.json", "icon.svg", "LICENSE", "README.md", "provision.sh"],
+  "files": ["index.js", "client.js", "lib/*.mjs", "cordis.patch.yml", "locale/*.json", "icon.svg", "LICENSE", "README.md", "provision.sh", "provision.mjs"],
   "dependencies": { "@deepseek-ai/schemastery": "~3.19.0", "ws": "8.21.3" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },

@@ -173,7 +173,15 @@ export class WebUiGateway {
     });
   }
   async listen() {
-    await this.bind(this.server, this.host);
+    try {
+      await this.bind(this.server, this.host);
+    } catch (error) {
+      // No IPv6 support on this host. Keep HTTPS on the same port and cover
+      // every IPv4 interface. Never mask a port collision or permission error.
+      if (!this.dualStack || !['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT'].includes(error.code)) throw error;
+      this.host = '0.0.0.0';
+      await this.bind(this.server, this.host);
+    }
     this.port = this.server.address().port;
     if (this.server6) {
       try { await this.bind(this.server6, '::1'); }
@@ -259,6 +267,13 @@ export class WebUiGateway {
   }
   get shareLinks() {
     return this.wifiLinks.map(({ ip, name, prefix }) => ({ ip, name, prefix, url: `https://${ip}:${this.port}` }));
+  }
+  // Extra addresses are visible on the host, not advertised via mDNS or the
+  // remote discovery API. A link-local IPv6 URL would require a client zone ID.
+  get otherAddresses() {
+    const listed = new Set(this.wifiLinks.map(link => link.ip));
+    return [...this.allowedIps].filter(ip => !listed.has(ip) && !isLoopback(ip) && !/^fe[89ab][\da-f]:/u.test(ip)
+      && (this.host !== '0.0.0.0' || !ip.includes(':'))).map(ip => `https://${authority(ip, this.port)}`);
   }
   urls() {
     const addresses = this.dualStack ? this.connectionUrls() : [this.wifiUrl, this.origin];

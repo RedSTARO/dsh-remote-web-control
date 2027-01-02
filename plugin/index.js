@@ -3,7 +3,7 @@ import { WebUiController } from './lib/webui-controller.mjs';
 import { LAN_PORT } from './lib/webui-gateway.mjs';
 import { createWebUiAdapter } from './lib/webui-adapter.mjs';
 import { CONTROL_PATH, handleControl } from './lib/control-route.mjs';
-import { droidWifi } from './lib/wifi.mjs';
+import { networkPolicy } from './lib/wifi.mjs';
 
 export const name = 'local-remote-web-control';
 export const inject = ['webServer', 'connection', 'typertGateway', 'clientModules', 'credentials'];
@@ -22,7 +22,7 @@ export const Config = z.object({
  * Start automatically only when a saved access grant opts in.
  */
 export function apply(ctx, config) {
-  const controller = new WebUiController({ adapter: createWebUiAdapter(ctx), config, credentials: ctx.credentials, wifi: droidWifi(config.host) });
+  const controller = new WebUiController({ adapter: createWebUiAdapter(ctx), config, credentials: ctx.credentials, wifi: networkPolicy(config.host) });
   // Reserve the control route before attempting to listen. A collision must
   // never leave an unmanaged listener or read an auto-start grant.
   ctx.effect(() => ctx.webServer.register({

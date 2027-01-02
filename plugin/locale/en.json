@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Remote web control",
-    "description": "Open the full Web UI over HTTPS and WSS on port 3081. By default, DroidSpaces listens on all IPv4 and IPv6 interfaces, including Wi-Fi and the hotspot, and may be reachable from the internet. Provision a certificate and start in Settings. The password grants full host access."
+    "description": "Start in Settings → Remote web control. HTTPS and WSS listen on all IPv4 and IPv6 interfaces on port 3081, with automatic certificate updates. The sign-in page may be reachable from the internet. The password grants full host access."
   }
 }

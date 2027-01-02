@@ -17,16 +17,21 @@ window.__ModuleLoader__.load({
         wifiHelp: 'HTTPS and WSS use port 3081. If the host shares a hotspot, join it on the other device. The Wi-Fi gateway usually matches the host IP shown here. Stop remote access before using an untrusted network.',
         wifiStable: 'Stable address', wifiDirect: 'Current LAN address',
         dualTitle: 'All interfaces · IPv4 and IPv6',
-        dualWarning: 'When enabled, DroidSpaces listens on port 3081 for HTTPS and WSS on all interfaces, including cellular and VPN. A public IPv6 address may expose the sign-in page to the internet. Use a strong, unique password and stop access on untrusted networks.',
-        dualHelp: 'Wi-Fi and the hotspot work at the same time. In RemoteDSH, choose Add address and enter the IP for your network or the direct domain, without https:// or :3081. Keep HTTPS and port 3081. In a browser, use the full URL.',
-        dualName: 'The .local name is announced separately on each private wireless network. If discovery fails, use the matching IP. You do not need to import the same CA again.',
+        dualWarning: 'This host listens on port 3081 for HTTPS and WSS on all interfaces, including Ethernet, cellular and VPN. A public IPv6 address may expose the sign-in page to the internet. Use a strong, unique password and stop access on untrusted networks.',
+        dualHelp: 'Wi-Fi, Ethernet and hotspots can work at the same time. In RemoteDSH, choose Add address and enter the IPv4 address for your network or the direct domain, without https:// or :3081. Keep HTTPS and port 3081. In a browser, use the full URL.',
+        dualName: 'The .local name is announced on private local networks. If discovery fails, use the matching IP. You do not need to import the same CA again.',
+        extraAddresses: 'Other host addresses', v4Title: 'All interfaces · IPv4 (IPv6 unavailable)',
+        extraV6: 'IPv6 and other addresses', v6Help: 'In a browser, open the full HTTPS link, including the brackets around the IPv6 address.',
+        addressesUpdated: 'Connection addresses updated.',
+        dualWaiting: 'Updating network addresses and the HTTPS certificate. Retrying automatically. Stop to cancel.',
+        dualWaitCa: 'Download the certificate once the network addresses have been updated and HTTPS is active.',
         dualNoName: 'The .local name is unavailable on one or more networks. Use the matching IP while publication retries.',
-        dualNoWifi: 'No private Wi-Fi or hotspot IPv4 address is available to list. Other reachable interfaces still accept connections.',
+        dualNoWifi: 'No discoverable LAN IPv4 address. Other reachable interfaces still accept connections.',
         dualPublicHelp: 'For an existing reverse proxy, enter a domain, domain:port or HTTPS root URL. Defaults to HTTPS on port 443. Leaving this blank does not restrict access to the LAN.',
-        caWireless: 'On another device, enter the Wi-Fi or hotspot IP for its network from the list above. Keep HTTPS and port 3081.',
-        caNoWireless: 'To add a Wi-Fi or hotspot IP in RemoteDSH, wait for the matching address to appear above.',
-        localTitle: 'On this Android phone only', localOnly: 'Local access active · waiting for a LAN address',
-        localHelp: 'In RemoteDSH on the DroidSpaces phone, tap Add address → Use local address (localhost). This works without Wi-Fi or a hotspot. Other devices cannot use this loopback address.',
+        caWireless: 'On another device, choose the matching LAN IPv4 address above. Keep HTTPS and port 3081.',
+        caNoWireless: 'In RemoteDSH, use a reachable IPv4 address or the direct domain of this host.',
+        localTitle: 'On this host only', localOnly: 'Local access active · waiting for a LAN address',
+        localHelp: 'Use localhost on this host, even when offline. Other devices must use a reachable network address.',
         localRetry: 'Local access unavailable. Retrying automatically.',
         wifiReconnect: 'After switching networks, reopen the same .local address and sign in again. If it does not resolve, use the current LAN address with the same host CA.',
         wifiRemote: 'RemoteDSH → Add address → select this host. Keep HTTPS and port 3081. Enter the direct domain or this IP, save, then tap the host card:',
@@ -35,7 +40,7 @@ window.__ModuleLoader__.load({
         wifiNext: 'Domain, proxy and password changes take effect the next time remote access starts, not when switching networks.',
         caTitle: 'This host’s CA certificate', caRemoteTitle: 'Host CA certificate', caDownload: 'Download certificate (.cer)', caFingerprint: 'SHA-256 fingerprint',
         caTransfer: 'Download the public CA from Settings on the trusted host. If using another device, transfer the certificate securely.',
-        caLocal: 'On the DroidSpaces phone, tap Use local address (localhost) or enter 127.0.0.1.',
+        caLocal: 'On this host, use localhost or 127.0.0.1.',
         caOther: 'On other devices, use HTTPS and port 3081 with this LAN IP:',
         caNoLan: 'Other devices must wait for Wi-Fi or the hotspot to supply a LAN address.',
         caImport: 'On the RemoteDSH home screen, tap Import certificate and select the .cer file.',
@@ -44,9 +49,9 @@ window.__ModuleLoader__.load({
         caVerify: 'Compare the full SHA-256 fingerprint on your phone with the host screen. Only if they match, check the box and tap Trust and save.',
         caConnect: 'Tap the host card and sign in with its access password.',
         caAuto: 'You can leave the address blank for automatic discovery if .local works on this network.',
-        caStart: 'Start remote Web UI on the host to download its certificate. If it has not been issued yet, run sh provision.sh <LAN IPv4> in the plugin directory first.',
+        caStart: 'Start remote Web UI on the host to download its certificate. For the first setup only, run node provision.mjs in the plugin directory.',
         caWait: 'Once Wi-Fi or the hotspot is ready and HTTPS starts, you can download the certificate.',
-        caRetrying: 'The host is retrying automatically. Check the error above. If no certificate has been issued, run sh provision.sh <LAN IPv4> in the plugin directory on the host.',
+        caRetrying: 'The host is retrying automatically. Check the error above. For the first setup only, run node provision.mjs in the plugin directory on the host.',
         caRetry: 'The current certificate is unavailable. Refresh status or check HTTPS on the host.',
         caFailed: 'Could not prepare the download. Try a current browser on the host.',
         nextStartHelp: 'Changes to the address, password and display take effect the next time remote access starts. Saving does not interrupt the current connection.',
@@ -67,6 +72,7 @@ window.__ModuleLoader__.load({
         passwordHelp: 'Shown only after starting, and kept only in this page’s memory. Refreshing status does not retrieve it again; reloading this page loses it. Stop and start again to get a new password.',
         customPassword: 'Custom password (at least 12 characters)', passwordSaved: 'Password saved — leave blank to keep it', clearPassword: 'Remove saved password', autoStart: 'Start automatically when DSH starts', save: 'Save settings',
         displayOff: 'Turn off the host display when remote access starts (Windows only)', displayOffHelp: 'Checked by default: starting remote access turns off the host display to save power; host input turns it back on and it does not turn off again. Unchecked: the host display stays on (overriding the Windows display timeout). Either way this Host is kept awake so remote access is not interrupted. Manual sleep, hibernation, shutdown and lid actions can still interrupt it.',
+        displayMac: 'Allow the host display to sleep', displayMacHelp: 'Clear this to request that the display stay on. While remote access is active, the host requests protection from idle sleep.',
         saveHelp: 'Save to keep these settings across restarts. Auto-start requires a saved custom password. Without a custom password, manual start generates one.',
         manual: 'Status refreshes when this section opens and after actions, not continuously.',
         failure: 'Operation failed', validation: 'Enter a LAN address.',
@@ -90,16 +96,21 @@ window.__ModuleLoader__.load({
         wifiHelp: 'HTTPS 和 WSS 固定使用 3081 端口。主机开热点时，请让另一台设备连上该热点。Wi-Fi 详情中的“网关”通常是主机 IP，以此页显示为准。使用不可信网络前请停止远程访问。',
         wifiStable: '固定入口', wifiDirect: '当前内网地址',
         dualTitle: '全部网卡 · IPv4 和 IPv6',
-        dualWarning: '开启后，DroidSpaces 在所有网卡上用 3081 端口提供 HTTPS 和 WSS，包括蜂窝网和 VPN。公网 IPv6 可能让互联网用户也能打开登录页。请使用强且唯一的口令，在不可信网络上停止远程访问。',
-        dualHelp: 'Wi-Fi 和热点可同时访问。在 RemoteDSH 点“添加地址”，选原主机，填写对应的 IP 或直连域名，不含 https:// 和 :3081。保留 HTTPS 和 3081 端口。浏览器请用完整网址。',
-        dualName: '各无线私网分别发布同一个 .local 名称。若自动发现失败，请改用对应的 IP，无需重新导入同一张 CA 证书。',
+        dualWarning: '开启后，主机在所有网卡上用 3081 端口提供 HTTPS 和 WSS，包括有线网络、蜂窝网和 VPN。公网 IPv6 可能让互联网用户也能打开登录页。请使用强且唯一的口令，在不可信网络上停止远程访问。',
+        dualHelp: '有线网络、Wi-Fi 和热点可同时访问。在 RemoteDSH 点“添加地址”，选原主机，填写对应的 IPv4 地址或直连域名，不含 https:// 和 :3081。保留 HTTPS 和 3081 端口。浏览器请用完整网址。',
+        dualName: '各局域网分别发布同一个 .local 名称。若自动发现失败，请改用对应的 IP，无需重新导入同一张 CA 证书。',
+        extraAddresses: '其他主机地址', v4Title: '全部网卡 · IPv4（系统未提供 IPv6）',
+        extraV6: 'IPv6 和其他主机地址', v6Help: '浏览器请打开完整的 HTTPS 链接，保留 IPv6 地址两侧的方括号。',
+        addressesUpdated: '连接地址已更新。',
+        dualWaiting: '正在更新网卡地址和 HTTPS 证书，将自动重试。点击“停止”可取消。',
+        dualWaitCa: '网卡地址更新完毕并开启 HTTPS 后即可下载证书。',
         dualNoName: '部分或全部网络暂时无法发布 .local 名称，正在自动重试。请先用对应的 IP 连接。',
-        dualNoWifi: '暂无可列出的 Wi-Fi 或热点私网 IPv4 地址。其他可达网卡仍可接收连接。',
+        dualNoWifi: '暂无可自动发现的局域网 IPv4 地址。其他可达网卡仍可接收连接。',
         dualPublicHelp: '已有反向代理时，可填域名、域名:端口或 HTTPS 根网址。默认使用 HTTPS 和 443 端口。留空不会限制为仅内网访问。',
-        caWireless: '其他设备：从上方列表中选取控制设备所在 Wi-Fi 或热点对应的 IP，保留 HTTPS 和 3081 端口。',
-        caNoWireless: '若要在 RemoteDSH 中添加 Wi-Fi 或热点 IP，请等对应地址出现在上方列表中。',
-        localTitle: '仅限安卓宿主机', localOnly: '本机已开启 · 等待内网地址',
-        localHelp: '运行 DroidSpaces 的手机：在 RemoteDSH 点“添加地址”→“使用本机地址（localhost）”。无需连接 Wi-Fi 或开启热点。其他设备不能使用此回环地址。',
+        caWireless: '其他设备：从上方列表中选取所在局域网对应的 IPv4 地址，保留 HTTPS 和 3081 端口。',
+        caNoWireless: '在 RemoteDSH 中填写这台主机可达的 IPv4 地址或直连域名。',
+        localTitle: '仅限本机访问', localOnly: '本机已开启 · 等待内网地址',
+        localHelp: '主机离线时仍可使用本机地址（localhost）。其他设备请用能访问的网卡地址。',
         localRetry: '本机入口暂不可用，正在自动重试。',
         wifiReconnect: '换网后重新打开固定入口并登录。热点或跨网段时 .local 名称可能无法解析，此时请用当前内网地址，无需重新导入证书。',
         wifiRemote: '在 RemoteDSH 首页点“添加地址”，选原主机，保留 HTTPS 和 3081。填入直连域名或以下 IP，保存后点主机卡片连接：',
@@ -108,7 +119,7 @@ window.__ModuleLoader__.load({
         wifiNext: '直连域名、反向代理地址和口令在下次开启远程访问时生效。换网不会应用这些更改。',
         caTitle: '本机 CA 证书', caRemoteTitle: '主机 CA 证书', caDownload: '下载证书 (.cer)', caFingerprint: 'SHA-256 指纹',
         caTransfer: '首次连接请从可信主机的本地设置下载公开证书。若在其他设备上使用，请通过可信渠道传输证书。',
-        caLocal: '安卓宿主机：点“使用本机地址（localhost）”或填 127.0.0.1。',
+        caLocal: '在主机本地使用 localhost 或 127.0.0.1。',
         caOther: '其他设备：保留 HTTPS 和 3081 端口，填写内网 IP：',
         caNoLan: '其他设备：请等 Wi-Fi 或热点分配内网地址后再连接。',
         caImport: '在 RemoteDSH 首页点“导入证书”，选择下载的 .cer 文件。',
@@ -117,9 +128,9 @@ window.__ModuleLoader__.load({
         caVerify: '对照主机屏幕核对手机上的完整 SHA-256 指纹，完全一致后勾选确认，点「信任并保存」。',
         caConnect: '点主机卡片，用这台主机的访问口令登录。',
         caAuto: '网络支持 .local 时，也可以留空地址使用自动发现。',
-        caStart: '请在主机上开启远程 WebUI 后下载证书。若尚未签发，请先在插件目录运行 sh provision.sh <主机内网 IPv4>。',
+        caStart: '请在主机上开启远程 WebUI 后下载证书。仅在首次配置时需要在插件目录运行 node provision.mjs。',
         caWait: 'Wi-Fi 或手机热点就绪并开启 HTTPS 后即可下载证书。',
-        caRetrying: '主机正在自动重试，请检查上方的错误。若尚未签发证书，请在主机的插件目录运行 sh provision.sh <主机内网 IPv4>。',
+        caRetrying: '主机正在自动重试，请检查上方的错误。仅在首次配置时需要在主机的插件目录运行 node provision.mjs。',
         caRetry: '暂时无法确认当前证书。请刷新状态，或在主机上检查 HTTPS 服务。',
         caFailed: '无法准备下载，请在主机上使用新版浏览器重试。',
         nextStartHelp: '地址、口令和熄屏设置在下次开启远程访问时生效。保存不会中断当前连接。',
@@ -140,6 +151,7 @@ window.__ModuleLoader__.load({
         passwordHelp: '仅在开启后显示，仅保留在当前页面内存中。刷新状态不会回读口令；重新加载页面后会丢失。停止后再次开启可生成新口令。',
         customPassword: '自定义口令（至少 12 个字符）', passwordSaved: '已保存口令，留空则保留', clearPassword: '移除已保存的口令', autoStart: 'DSH 启动时自动开启', save: '保存设置',
         displayOff: '开启远程访问时关闭主机显示器（熄屏，仅 Windows）', displayOffHelp: '默认勾选：启动远程访问后约 3 秒自动关闭主机显示器以省电，主机端有输入会点亮显示器且不会再次自动熄屏。取消勾选：主机显示器保持常亮（覆盖系统显示器超时）。两种选择都会阻止系统自动休眠，避免中断远程访问。手动睡眠、休眠、关机或合盖仍可能中断。',
+        displayMac: '允许主机显示器按系统设置熄屏', displayMacHelp: '取消勾选后请求显示器常亮。远程访问期间，主机会请求阻止因空闲而睡眠。',
         saveHelp: '保存后设置在重启后仍然有效。自动开启需要保存自定义口令；未设置口令时，手动开启会生成随机口令。',
         manual: '打开此设置和操作后获取状态，不持续轮询。',
         failure: '操作失败', validation: '请填写监听地址。',
@@ -208,6 +220,9 @@ window.__ModuleLoader__.load({
       .rwc p,.rwc ol,.rwc-actions [role=status] {font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
       .rwc-line {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
       .rwc-line > * {min-width:0}
+      .rwc-row summary {cursor:pointer;padding-block:6px}
+      .rwc-row summary:focus-visible {outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+      @media (pointer:coarse) {.rwc-row summary {min-height:44px;box-sizing:border-box;padding-block:12px}}
       .rwc-state {display:inline-flex;align-items:baseline;gap:8px}
       .rwc-state::before {content:'';flex:none;width:6px;height:6px;margin-inline:2px;align-self:flex-start;margin-top:7px;
         border-radius:50%;corner-shape:round;background:var(--dsw-alias-state-idle-primary)}
@@ -447,11 +462,34 @@ window.__ModuleLoader__.load({
     }
     function DualStackPanel({ snapshot, urls, links, remote, t }) {
       const stable = urls.includes(snapshot.wifiUrl);
+      const v4Only = snapshot.listenHost === '0.0.0.0';
+      const extra = remote ? [] : (snapshot.otherAddresses ?? []).filter(url => {
+        try {
+          const parsed = new URL(url);
+          return parsed.origin === url && parsed.protocol === 'https:' && parsed.port === String(LAN_PORT)
+            && !['[::]', '0.0.0.0'].includes(parsed.hostname) && !urls.includes(url);
+        } catch { return false; }
+      });
+      const hasIPv6 = extra.some(url => new URL(url).hostname.includes(':'));
+      const addressSet = [...links.map(link => link.url), ...extra].sort().join(' ');
+      const lastAddresses = React.useRef(addressSet);
+      const [notice, setNotice] = React.useState(false);
+      React.useEffect(() => {
+        if (lastAddresses.current === addressSet) return;
+        lastAddresses.current = addressSet;
+        setNotice(true);
+        const timer = setTimeout(() => setNotice(false), 2500);
+        return () => clearTimeout(timer);
+      }, [addressSet]);
       return h('div', { className: 'rwc-row' },
-        h('div', { className: 'rwc-line' }, h('strong', null, t('dualTitle')),
-          snapshot.listenHost === '::' && h('bdi', null, `[::]:${LAN_PORT}`)),
+        h('div', { className: 'rwc-line' }, h('strong', null, t(v4Only ? 'v4Title' : 'dualTitle')),
+          h('bdi', null, `${v4Only ? '0.0.0.0' : '[::]'}:${LAN_PORT}`)),
+        h('div', { role: 'status', 'aria-atomic': true }, notice ? t('addressesUpdated') : null),
         stable && addressRow(remote, t('wifiStable'), snapshot.wifiUrl),
         links.map(({ name, prefix, url }) => addressRow(remote, `${name} · /${prefix}`, url, `${name}:${url}`)),
+        extra.length > 0 && h('details', null, h('summary', null, t(hasIPv6 ? 'extraV6' : 'extraAddresses')),
+          extra.map(url => addressRow(false, new URL(url).hostname.includes(':') ? 'IPv6' : 'IPv4', url)),
+          hasIPv6 && h('p', null, t('v6Help'))),
         h('p', null, t(links.length ? 'dualHelp' : 'dualNoWifi')),
         links.length > 0 && snapshot.wifiNameUnavailable ? h('p', { role: 'alert' }, t('dualNoName')) : stable && h('p', null, t('dualName')));
     }
@@ -598,7 +636,8 @@ window.__ModuleLoader__.load({
       const local = state === 'active' && snapshot.loopbackUrl === `https://127.0.0.1:${LAN_PORT}`;
       const localOnly = local && !snapshot.host && !dualStack;
       const statusLabel = operation === 'status' ? 'loadingStatus' : operation === 'start' ? 'starting'
-        : operation === 'stop' ? 'stopping' : retrying ? 'retrying' : localOnly ? 'localOnly' : state;
+        : operation === 'stop' ? 'stopping' : retrying ? 'retrying' : localOnly ? 'localOnly'
+        : dualStack && state === 'waiting' ? 'dualWaiting' : state;
       const pendingStatus = ['starting', 'stopping', 'loadingStatus'].includes(statusLabel);
       const alert = error => error ? h('div', { role: 'alert', className: 'rwc-error' }, t('failure'), ': ', error) : null;
       const field = (key, value, update, attributes, help) => {
@@ -690,7 +729,7 @@ window.__ModuleLoader__.load({
               h('p', { id: `${id}-passwordHelp` }, t('passwordHelp'))))),
         snapshot && !loginRequired ? h(CertificatePanel, {
           t, remote: props.remote, certificate: !statusStale && state === 'active' ? snapshot.caCertificate : undefined,
-          unavailable: statusStale ? 'caRetry' : retrying ? 'caRetrying' : state === 'waiting' ? 'caWait' : state === 'disabled' ? 'caStart' : 'caRetry',
+          unavailable: statusStale ? 'caRetry' : retrying ? 'caRetrying' : state === 'waiting' ? (dualStack ? 'dualWaitCa' : 'caWait') : state === 'disabled' ? 'caStart' : 'caRetry',
           address: dualStack ? links[0]?.ip : snapshot.host, domain: direct ? snapshot.domain : undefined, local, stable: Boolean(snapshot.wifiUrl), dualStack,
         }) : null,
         !loginRequired && h('div', { className: 'rwc-group' },
@@ -698,8 +737,8 @@ window.__ModuleLoader__.load({
           running && h('p', null, t(snapshot?.wifiAuto ? 'wifiNext' : 'nextStartHelp')),
           h('div', { className: 'rwc-box' },
             field('note', note, setNote, { maxLength: 80, placeholder: t('noteHint'), autoComplete: 'off' }),
-            !snapshot?.wifiAuto && field('host', host, setHost, { ref: hostInput, autoComplete: 'off', spellCheck: false }, 'portHelp'),
-            !props.remote && field('domain', domain, setDomain, { ref: domainInput, inputMode: 'url', placeholder: 'dsh.example.com', autoComplete: 'off', autoCapitalize: 'none', spellCheck: false }, snapshot?.wifiAuto ? 'domainHelp' : 'fixedDomainHelp'),
+            snapshot && !snapshot.wifiAuto && field('host', host, setHost, { ref: hostInput, autoComplete: 'off', spellCheck: false }, 'portHelp'),
+            snapshot && !props.remote && field('domain', domain, setDomain, { ref: domainInput, inputMode: 'url', placeholder: 'dsh.example.com', autoComplete: 'off', autoCapitalize: 'none', spellCheck: false }, snapshot.wifiAuto ? 'domainHelp' : 'fixedDomainHelp'),
             field('publicUrl', publicUrl, setPublicUrl, { inputMode: 'url', placeholder: 'remote.example.com', autoComplete: 'off', autoCapitalize: 'none', spellCheck: false }, dualStack ? 'dualPublicHelp' : 'publicHelp'),
             field('customPassword', customPassword, setCustomPassword, { type: 'password', autoComplete: 'new-password', minLength: 12,
               placeholder: clearPassword ? t('clearPassword') : snapshot?.hasCustomPassword ? t('passwordSaved') : undefined, disabled: clearPassword }),
@@ -709,7 +748,8 @@ window.__ModuleLoader__.load({
                   onChange: event => change(checked => { setClearPassword(checked); if (checked) { setAutoStart(false); setCustomPassword(''); } })(event.target.checked) }),
                 icon('M3 8.5 6.5 12 13 4.5', 12, 2)))),
             toggle('autoStart', autoStart, setAutoStart, 'saveHelp'),
-            !snapshot?.wifiAuto && toggle('displayOff', turnOffDisplay, setTurnOffDisplay, 'displayOffHelp')),
+            snapshot?.displayControl === 'mac' ? toggle('displayMac', turnOffDisplay, setTurnOffDisplay, 'displayMacHelp')
+              : snapshot && (snapshot.displayControl === 'windows' || (!snapshot.displayControl && !snapshot.wifiAuto)) && toggle('displayOff', turnOffDisplay, setTurnOffDisplay, 'displayOffHelp')),
           h('div', { className: 'rwc-actions' },
             h('button', { type: 'button', className: 'rwc-btn rwc-primary', disabled: !editable, onClick: () => submit('save') }, t('save')),
             h('span', { role: 'status' }, operation === 'save' ? t('saving') : saved ? t('saved') : null)),

@@ -1,16 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { provisionKeys } from '../plugin/provision.mjs';
 import WebSocket from 'ws';
 import { canonicalIp, verifyInterfaceTls } from '../plugin/lib/lan-tls.mjs';
-import { interfaceSnapshot, interfaceTls } from '../plugin/lib/wifi.mjs';
+import { interfaceSnapshot, interfaceTls, networkPolicy, wifiTls } from '../plugin/lib/wifi.mjs';
 import { WebUiController } from '../plugin/lib/webui-controller.mjs';
 import { WebUiGateway } from '../plugin/lib/webui-gateway.mjs';
 
@@ -22,7 +21,7 @@ const snapshot = (interfaces, changes = {}) => interfaceSnapshot(interfaces, (na
   operstate: 'up', ifindex: name === 'wlan0' ? '23' : '37', carrier_changes: changes[name] ?? '1',
 })[field]);
 
-function provision(t) {
+async function provision(t) {
   const parent = realpathSync(tmpdir());
   const dir = mkdtempSync(join(parent, 'remotedsh-dual-'));
   t.after(() => {
@@ -31,9 +30,8 @@ function provision(t) {
     assert.ok(dir.startsWith(join(parent, 'remotedsh-dual-')));
     rmSync(dir, { recursive: true, force: true });
   });
-  execFileSync('sh', [fileURLToPath(new URL('../plugin/provision.sh', import.meta.url)), wifi], {
-    timeout: 6000, env: { ...process.env, REMOTEDSH_TLS_DIR: dir }, stdio: 'pipe',
-  });
+  await provisionKeys(dir);
+  await wifiTls(wifi, dir);
   return { dir, ca: readFileSync(join(dir, 'ca.pem')) };
 }
 
@@ -50,10 +48,22 @@ test('address inventory is deterministic and does not confuse discoverability wi
   assert.equal(canonicalIp('fd00:0000:0:0:0:0:0:0001'), 'fd00::1');
 });
 
+test('wildcard policy covers desktop interfaces without Linux sysfs or Android names', () => {
+  for (const host of [undefined, '::', '0.0.0.0']) {
+    const policy = networkPolicy(host);
+    assert.equal(policy.dualStack, true);
+    for (const name of ['WLAN', 'Wi-Fi 2', '以太网', 'en0', 'enp3s0', 'wlp5s0', 'wlan0', 'ap0', 'bridge100']) {
+      const s = policy.current({ [name]: [row(wifi)], vpn: [row('fd01::2')], 'renamed-1': [row(ap)] }, () => undefined);
+      assert.deepEqual(s.ips, [wifi, ap, 'fd01::2', '127.0.0.1', '::1'].sort());
+      assert.equal(s.links[0].ip, wifi);
+    }
+  }
+});
+
 test('SANs match the exact interface set and renew without modifying the CA or legacy fixed identity', {
-  timeout: 15000, skip: process.platform !== 'linux',
+  timeout: 30000,
 }, async t => {
-  const { dir, ca } = provision(t);
+  const { dir, ca } = await provision(t);
   const legacy = readFileSync(join(dir, 'server.pem'));
   const { ips } = snapshot(both);
   const tls = await interfaceTls(ips, dir);
@@ -77,8 +87,8 @@ test('SANs match the exact interface set and renew without modifying the CA or l
 
 // Exercise the real listen(), host checks, certificate refresh, and WSS without
 // putting a test server on the LAN. Only the OS bind is redirected to loopback.
-function fixture(t) {
-  const { dir, ca } = provision(t);
+async function fixture(t) {
+  const { dir, ca } = await provision(t);
   const bindings = [], publications = [], attempts = [];
   const bind = WebUiGateway.prototype.bind;
   t.mock.method(WebUiGateway.prototype, 'bind', function (server, host) {
@@ -107,7 +117,8 @@ function fixture(t) {
       return pub;
     },
   };
-  const controller = new WebUiController({
+  const power = { starts: 0, start() { this.starts++; this.held = true; }, stop() { this.held = false; } };
+  const controller = new WebUiController({ power,
     adapter: { createPeer: () => ({}), async releasePeer() {}, dispose() {} },
     config: { host: '::', port: 3081, publicUrl: '' }, wifi: policy,
     credentials: { async readRecord() {}, async modifyRecord(_key, update) { return update(); } },
@@ -118,7 +129,7 @@ function fixture(t) {
     await controller.run(() => controller.reconcileWifi());
     return controller.snapshot();
   };
-  return { ca, policy, controller, bindings, attempts, publications, move };
+  return { ca, policy, controller, bindings, attempts, publications, move, power };
 }
 
 function get(gateway, ca, { host = 'localhost', servername = 'localhost', password, cookie, path = '/__login', origin } = {}) {
@@ -136,9 +147,9 @@ function get(gateway, ca, { host = 'localhost', servername = 'localhost', passwo
 }
 
 test('the exact configured DNS name works on HTTPS and WSS across renewal, without widening discovery or cookie scope', {
-  timeout: 15000, skip: process.platform !== 'linux',
+  timeout: 30000,
 }, async t => {
-  const { ca, controller, policy, move } = fixture(t);
+  const { ca, controller, policy, move } = await fixture(t);
   const domain = 'dsh.example.test';
   const started = await controller.invoke({ action: 'start', domain });
   assert.equal(started.state, 'active', started.error);
@@ -177,9 +188,9 @@ test('the exact configured DNS name works on HTTPS and WSS across renewal, witho
 });
 
 test('one dual-stack bind validates each real destination, separates discovery, and preserves live WSS across handoffs', {
-  timeout: 15000, skip: process.platform !== 'linux',
+  timeout: 30000,
 }, async t => {
-  const { ca, policy, controller, bindings, attempts, publications, move } = fixture(t);
+  const { ca, policy, controller, bindings, attempts, publications, move, power } = await fixture(t);
   const started = await controller.invoke({ action: 'start', host: ap });
   assert.equal(started.state, 'active', started.error);
   assert.equal(started.dualStack, true);
@@ -193,6 +204,9 @@ test('one dual-stack bind validates each real destination, separates discovery, 
   assert.deepEqual(started.wifiLinks.map(l => l.ip), [wifi, ap]);
   assert.deepEqual(started.urls, [started.wifiUrl, `https://${wifi}:${g.port}`, `https://${ap}:${g.port}`]);
   assert.deepEqual(g.connectionUrls(), started.urls);
+  assert.ok(started.otherAddresses.includes(`https://[fd00::1]:${g.port}`));
+  assert.ok(started.otherAddresses.includes(`https://${vpn}:${g.port}`));
+  assert.equal((await controller.invoke({ action: 'status' }, () => {})).otherAddresses, undefined);
   assert.equal((await controller.invoke({ action: 'status', viaLoopback: true }, () => {})).loopbackUrl, undefined);
   const accepts = (localAddress, host, remoteAddress = '192.168.44.22') => g.hostAllowed({
     socket: { localAddress, remoteAddress, encrypted: true }, headers: { host: `${host}:${g.port}` },
@@ -248,21 +262,23 @@ test('one dual-stack bind validates each real destination, separates discovery, 
   assert.equal(offline.loopbackUrl, started.loopbackUrl);
   assert.ok(publications.every(p => !p.active));
   assert.equal(bindings.length, 1);
+  assert.equal(power.starts, 1);
   assert.equal(controller.gateway, g);
   assert.equal(ws.readyState, WebSocket.OPEN);
   const closed = once(ws, 'close', { signal: t.signal });
   const stopped = await controller.invoke({ action: 'stop' });
   await closed;
   assert.equal(stopped.loopbackUrl, undefined);
+  assert.equal(power.held, false);
   assert.equal(stopped.caCertificate, undefined);
   assert.equal(g.server.listening, false);
   assert.equal((await move(snapshot(both))).state, 'disabled');
 });
 
 test('address races never bind a stale identity; independent mDNS failures leave both IPs available', {
-  timeout: 12000, skip: process.platform !== 'linux',
+  timeout: 30000,
 }, async t => {
-  const { policy, controller, bindings, publications, move } = fixture(t);
+  const { policy, controller, bindings, publications, move } = await fixture(t);
   policy.whileSigning = () => { policy.snapshot = snapshot({}); };
   const starting = await controller.invoke({ action: 'start' });
   assert.equal(starting.state, 'waiting');
@@ -281,4 +297,26 @@ test('address races never bind a stale identity; independent mDNS failures leave
   assert.equal((await move(snapshot(both))).wifiNameUnavailable, false);
   assert.deepEqual(publications.map(link => link.ip), [ap, wifi]);
   assert.equal(bindings.length, 1);
+});
+
+test('IPv4-only kernels still cover every adapter, but conflicts never change the port or address', async () => {
+  for (const code of ['EAFNOSUPPORT', 'EADDRINUSE', 'EACCES']) {
+    const attempts = [];
+    const gateway = {
+      host: '::', dualStack: true, port: 3081, server: { address: () => ({ port: 3081 }) },
+      async bind(_, host) {
+        attempts.push([host, this.port]);
+        if (host === '::') throw Object.assign(new Error(code), { code });
+      },
+      async refreshPublication() {}, urls: () => [],
+    };
+    const start = WebUiGateway.prototype.listen.call(gateway);
+    if (code === 'EAFNOSUPPORT') {
+      await start;
+      assert.deepEqual(attempts, [['::', 3081], ['0.0.0.0', 3081]]);
+    } else {
+      await assert.rejects(start, { code });
+      assert.deepEqual(attempts, [['::', 3081]]);
+    }
+  }
 });

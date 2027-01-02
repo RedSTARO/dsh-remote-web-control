@@ -8,31 +8,31 @@ Serves this running Desktop Host's normal Web UI through an optional password-pr
 
 ## Install
 
-Provision the host once with `sh provision.sh 192.168.2.5` in this directory (Node.js and OpenSSL 3). Substitute the host's LAN IPv4. Install the **`plugin` subdirectory** from Plugins → Add plugin. The server certificate, private keys and CA are in `~/.config/remotedsh-https/`. Never distribute private keys. DroidSpaces renews the leaf automatically; on other hosts renew it before its 365-day expiry with the same command and reopen the listener.
+On a new host only, run `node provision.mjs` in this directory (Node.js and OpenSSL 3). Existing hosts keep their CA and server key in `~/.config/remotedsh-https/`. Never distribute private keys. Install the **`plugin` subdirectory** from Plugins → Add plugin. Windows can use OpenSSL or Git for Windows installed in Program Files; macOS prefers Homebrew OpenSSL 3. Restrict directory and key access to the owner (on Windows also SYSTEM and Administrators). The running listener never generates a new CA.
 
 ## Use
 
 1. Settings → Remote web control.
-2. Start remote access. Since 0.6.0, DroidSpaces listens on all IPv4 and IPv6 interfaces at once with the default Host plugin setting `host: '::'`. An explicit non-default setting retains single-wireless-address and loopback mode on DroidSpaces. Other platforms still bind only the fixed, certified LAN IPv4, even for legacy `::` or `0.0.0.0` settings. HTTPS and WSS share port `3081`, with no fallback to HTTP or another port.
+2. Start remote access. The default Host setting `host: '::'` and legacy `0.0.0.0` listen on all IPv4 and IPv6 interfaces on every platform. IPv4-only systems listen on all IPv4 interfaces. Every two seconds the host checks for address changes and refreshes `interfaces.pem` with the original CA as needed. Explicit single-address deployments keep their old mode. HTTPS and WSS share port `3081`, with no fallback to HTTP or another port.
 3. For RemoteDSH, [import this host's certificate](#android-remotedsh) first. Open the HTTPS address shown in Settings in the app or in a browser that trusts this host's CA, then sign in with the access password. Only share the public CA certificate, never a private key.
 
 ### Direct domain and notes / 直连域名和备注
 
 在主机本地「设置 → 远程网页控制」填写直连域名（如 `dsh.example.com`）和可选备注，保存后重新开启。域名须自行解析到主机。RemoteDSH 1.7.0 点「添加地址」，填相同域名和地址备注，保留 HTTPS 和 3081。点主机「…」可编辑或清空地址备注。两端备注独立保存。
 
-Set a domain you control on the local host and point DNS to that host. Save and restart remote access. DroidSpaces renews the server certificate with the same CA. For a fixed host, first run `sh provision.sh 192.168.2.5 dsh.example.com` with the actual address and domain. A separate reverse proxy URL also accepts a bare domain or domain:port, defaulting to HTTPS 443. It never selects a certificate name.
+Set a domain you control on the local host and point DNS to that host. Save and restart remote access. The all-interface listener renews the server certificate with the same CA. A separate reverse proxy URL also accepts a bare domain or domain:port, defaulting to HTTPS 443. It never selects a certificate name.
 
-### Android host access / 安卓宿主机访问
+### Local access / 主机本地访问
 
-运行 DroidSpaces 的手机可以在 RemoteDSH 中选择「添加 IP → 使用本机地址（localhost）」，或用信任原 CA 的浏览器访问 `https://127.0.0.1:3081` 和 `https://localhost:3081`。其他设备请使用对应网络的主机地址。停止远程访问会关闭所有入口。
+所有平台均可在主机本地用信任原 CA 的浏览器访问 `https://127.0.0.1:3081` 和 `https://localhost:3081`。其他设备请使用对应网络的主机地址。停止远程访问会关闭所有入口。
 
-The phone running DroidSpaces can use `https://localhost:3081` or `https://127.0.0.1:3081` without Wi-Fi. Local access uses the same CA and password, has independent sessions and is never advertised to other devices. Stop closes all access.
+The host can use `https://localhost:3081` or `https://127.0.0.1:3081` without Wi-Fi. Local access uses the same CA and password, has independent sessions and is never advertised to other devices. Stop closes all access.
 
 ### Wi-Fi and hotspot together / 同时使用 Wi-Fi 和热点
 
 `[::]:3081` 表示监听全部 IPv4 和 IPv6 网卡，不是连接网址。Wi-Fi 和热点可同时使用。若自动发现失败，点 RemoteDSH 的「添加 IP」，选择原主机并填写控制设备所在网络对应的主机 IP。连手机热点时通常可用 Wi-Fi 详情中的「网关」。保留 HTTPS 和 3081，保存后点主机卡片。浏览器请使用完整 HTTPS 地址。即使没有列出无线地址，蜂窝网、VPN 或公网 IPv6 也可能接入。请使用强且唯一的口令，在不可信网络上停止远程访问。
 
-- **`[::]:3081` describes the listener, not a URL.** Settings lists private IPv4 addresses by wireless interface. Use the host's Wi-Fi IP from the same router or its hotspot IP from a tethered device. The latter is usually the device's Wi-Fi gateway and need not end in `.1`. In RemoteDSH choose **Add IP** for the same host and save the matching IP with HTTPS and port `3081`.
+- **`[::]:3081` describes the listener, not a URL.** Settings lists private IPv4 addresses for recognized LAN interfaces. The local host also shows other IPs under **Other host addresses**. In RemoteDSH choose **Add IP** for the same host and save the matching IPv4 address with HTTPS and port `3081`.
 - A browser that trusts the host CA can also use another reachable address. Enclose IPv6 literals in brackets, e.g. `https://[fd00::5]:3081`, substituting the actual host address. **Cellular, VPN and public IPv6 networks may expose the sign-in page even if no Wi-Fi address is listed.** Use a strong, unique password and stop access on untrusted networks.
 - The original CA signs the current addresses and `remotedsh-<id>.local`, where the ID is the first 12 lowercase hex digits of its SHA-256 fingerprint. On each private wireless network, mDNS (UDP 5353) publishes the corresponding IPv4 address. All Web traffic stays on TLS port 3081. If your address disappears, reconnect using a current address and sign in again. Connections on unchanged interfaces remain open.
 - mDNS replies stay on the local link. If the name does not resolve across subnets, update this device's address to the current IP in RemoteDSH or open it in a browser that trusts the same CA. The plugin does not change routes, firewall rules or client isolation. Stop access before joining untrusted Wi-Fi.
@@ -41,7 +41,9 @@ The phone running DroidSpaces can use `https://localhost:3081` or `https://127.0
 - After signing in at a remote URL, use **Add workspace**. Browse folders in the page or enter an absolute host path (for example, `D:\Projects` for another drive), then select the folder. DSH adopts the selected host path. Desktop keeps its native picker. No other local extension is required.
 - On Windows, while the listener is active the Host is prevented from automatic idle sleep. The display setting is checked by default: about three seconds after remote access starts, the host display turns off (host input turns it back on, and it is not turned off again until the listener restarts). Uncheck it to keep the host display on instead; this also overrides the Windows display idle timeout. Either way the Host stays awake, and stopping releases the sleep request without changing the power plan. Manual sleep, hibernation, shutdown, and lid actions can still interrupt access.
 
-Leave the public URL blank unless you use a proxy. This field neither changes the listener scope nor opens a tunnel. A blank URL does not limit DroidSpaces to LAN access. Any existing proxy must reach the certified LAN origin over verified HTTPS with its matching Host, WSS upgrades and streaming enabled.
+- macOS requests idle sleep protection with `caffeinate`. Linux requests an idle inhibitor when `systemd-inhibit` and logind are available. These helpers are optional and do not change system settings.
+
+Leave the public URL blank unless you use a proxy. This field neither changes the listener scope nor opens a tunnel. Any existing proxy must reach the certified LAN origin over verified HTTPS with its matching Host, WSS upgrades and streaming enabled.
 
 ### Android RemoteDSH
 

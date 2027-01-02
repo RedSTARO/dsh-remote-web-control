@@ -108,9 +108,9 @@ export async function publishWifiName({ ip, prefix, localName, isCurrent }, make
   try {
     await new Promise((resolve, reject) => {
       socket.once('error', reject);
-      // Linux/DroidSpaces: bind the multicast group, NOT INADDR_ANY. Leave
-      // other local mDNS daemons' unicast replies alone.
-      socket.bind(PORT, GROUP, () => { socket.off('error', reject); resolve(); });
+      // Winsock requires binding a local address before joining multicast.
+      // Elsewhere keep other local mDNS daemons' unicast replies separate.
+      socket.bind(PORT, process.platform === 'win32' ? '0.0.0.0' : GROUP, () => { socket.off('error', reject); resolve(); });
     });
     socket.addMembership(GROUP, ip);
     socket.setMulticastInterface(ip);

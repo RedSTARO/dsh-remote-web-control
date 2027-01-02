@@ -72,7 +72,7 @@ test('prefer a tethered interface over a station and return to Wi-Fi when it goe
 
 class TestSocket extends EventEmitter {
   sent = [];
-  bind(port, address, ready) { assert.equal(port, 5353); assert.equal(address, '224.0.0.251'); ready(); }
+  bind(port, address, ready) { assert.equal(port, 5353); assert.equal(address, process.platform === 'win32' ? '0.0.0.0' : '224.0.0.251'); ready(); }
   addMembership(group, network) { assert.equal(group, '224.0.0.251'); assert.equal(network, ip); }
   setMulticastInterface(network) { assert.equal(network, ip); }
   setMulticastTTL(ttl) { assert.equal(ttl, 255); }

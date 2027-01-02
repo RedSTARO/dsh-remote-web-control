@@ -1,6 +1,6 @@
 {
   "name": "desktop-remote-web-control-delivery",
-  "version": "0.7.0",
+  "version": "0.7.0+portable.1",
   "private": true,
   "type": "module",
   "scripts": {
